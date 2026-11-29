@@ -102,7 +102,12 @@ object NotificationParser {
         val templates = LedgerStorage.getParserTemplates(context)
         val matchedTemplate = findMatchingTemplate(templates, rawCombined)
 
-        val cleanedText = removeExcludedLines(rawCombined, matchedTemplate?.excludeWords.orEmpty())
+        val cleanedText = applyExclusions(
+            source = rawCombined,
+            excludeWordsRaw = matchedTemplate?.excludeWords.orEmpty(),
+            excludeStart = matchedTemplate?.excludeStart.orEmpty(),
+            excludeEnd = matchedTemplate?.excludeEnd.orEmpty()
+        )
         val fallbackMerchant = title.trim().ifEmpty {
             cleanedText.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: "기타 내역"
         }
@@ -185,7 +190,12 @@ object NotificationParser {
             )
         }
 
-        val cleanedText = removeExcludedLines(rawCombined, template.excludeWords)
+        val cleanedText = applyExclusions(
+            source = rawCombined,
+            excludeWordsRaw = template.excludeWords,
+            excludeStart = template.excludeStart,
+            excludeEnd = template.excludeEnd
+        )
         val fallbackMerchant = cleanedText.lineSequence()
             .map { it.trim() }
             .firstOrNull { it.isNotEmpty() } ?: "기타 내역"
@@ -287,7 +297,7 @@ object NotificationParser {
                             val iAmt = itObj.optLong("amount", 0L)
                             val iCat = itObj.optString("category", resolvedCategory)
                             qtySum += iQty
-                            lines.add("• [$iCat]$iName (${iQty}개) : ${nf.format(iAmt)}원")
+                            lines.add("• [$iCat] $iName (${iQty}개) : ${nf.format(iAmt)}원")
                         }
                         itemSummary = lines.joinToString("\n")
                         if (totalQuantity.isBlank() && qtySum > 0) {
@@ -404,6 +414,50 @@ object NotificationParser {
                 itemsJson = itemsArr.toString()
             )
         )
+    }
+
+    private fun applyExclusions(
+        source: String,
+        excludeWordsRaw: String,
+        excludeStart: String,
+        excludeEnd: String
+    ): String {
+        var result = removeExcludedRange(source, excludeStart, excludeEnd)
+        result = removeExcludedLines(result, excludeWordsRaw)
+        return result
+    }
+
+    private fun removeExcludedRange(source: String, startMarker: String, endMarker: String): String {
+        val s = startMarker.trim()
+        val e = endMarker.trim()
+        if (s.isEmpty() && e.isEmpty()) return source.trim()
+
+        var out = source
+        if (s.isNotEmpty() && e.isNotEmpty()) {
+            val sIdx = findMarkerIndex(out, s, 0)
+            if (sIdx >= 0) {
+                val eIdx = findMarkerIndex(out, e, sIdx + s.length)
+                if (eIdx >= 0) {
+                    out = out.removeRange(sIdx, eIdx + e.length)
+                }
+            }
+        } else if (s.isNotEmpty()) {
+            val sIdx = findMarkerIndex(out, s, 0)
+            if (sIdx >= 0) {
+                out = out.removeRange(sIdx, out.length)
+            }
+        } else if (e.isNotEmpty()) {
+            val eIdx = findMarkerIndex(out, e, 0)
+            if (eIdx >= 0) {
+                out = out.removeRange(0, eIdx + e.length)
+            }
+        }
+
+        return out.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString("\n")
+            .trim()
     }
 
     private data class MultiItemResult(
