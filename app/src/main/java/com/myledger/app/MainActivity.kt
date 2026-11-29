@@ -671,53 +671,31 @@ object NotificationParser {
         return digits.toLongOrNull() ?: 0L
     }
 
+    private fun extractNumbersList(text: String): List<Long> {
+        val out = mutableListOf<Long>()
+        val matches = Regex("[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+").findAll(text)
+        for (m in matches) {
+            val v = m.value.replace(",", "").toLongOrNull() ?: 0L
+            if (v > 0L) out.add(v)
+        }
+        return out
+    }
+
     private fun extractFirstNumber(text: String): Long {
-        val currencyMatches = Regex(
-            "(?i)(?:₩|\\$|USD|JPY|EUR|GBP)?\\s*([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\\.[0-9]+)?\\s*(?:원|KRW|USD|JPY|EUR|GBP)|(?:₩|\\$|USD|JPY|EUR|GBP)\\s*([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\\.[0-9]+)?"
-        ).findAll(text)
-
-        for (m in currencyMatches) {
-            val rawNum = (m.groups[1]?.value ?: m.groups[2]?.value ?: "").replace(",", "")
-            val valLong = rawNum.toLongOrNull() ?: 0L
-            if (valLong > 0L) return valLong
+        val currencyMatch = Regex("(?:₩|\\$|USD|JPY|EUR|GBP)\\s*[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,3}(?:,[0-9]{3})+\\s*(?:원|KRW|USD|JPY|EUR|GBP)").find(text)
+        if (currencyMatch != null) {
+            val v = extractNumbersList(currencyMatch.value).firstOrNull()
+            if (v != null && v > 0L) return v
         }
-
-        val commaMatches = Regex("([0-9]{1,3}(?:,[0-9]{3})+)(?:\\.[0-9]+)?").findAll(text)
-        for (m in commaMatches) {
-            val valLong = (m.groups[1]?.value ?: "").replace(",", "").toLongOrNull() ?: 0L
-            if (valLong > 0L) return valLong
-        }
-
-        val plainMatches = Regex("([0-9]+)(?:\\.[0-9]+)?").findAll(text)
-        for (m in plainMatches) {
-            val valLong = (m.groups[1]?.value ?: "").toLongOrNull() ?: 0L
-            if (valLong > 0L) return valLong
-        }
-        return 0L
+        return extractNumbersList(text).firstOrNull() ?: 0L
     }
 
     private fun extractLastNumber(text: String): Long {
-        val currencyMatches = Regex(
-            "(?i)(?:₩|\\$|USD|JPY|EUR|GBP)?\\s*([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\\.[0-9]+)?\\s*(?:원|KRW|USD|JPY|EUR|GBP)|(?:₩|\\$|USD|JPY|EUR|GBP)\\s*([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\\.[0-9]+)?"
-        ).findAll(text).toList()
-
+        val currencyMatches = Regex("(?:₩|\\$|USD|JPY|EUR|GBP)\\s*[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,3}(?:,[0-9]{3})+\\s*(?:원|KRW|USD|JPY|EUR|GBP)").findAll(text).toList()
         for (m in currencyMatches.asReversed()) {
-            val rawNum = (m.groups[1]?.value ?: m.groups[2]?.value ?: "").replace(",", "")
-            val valLong = rawNum.toLongOrNull() ?: 0L
-            if (valLong > 0L) return valLong
+            val v = extractNumbersList(m.value).lastOrNull()
+            if (v != null && v > 0L) return v
         }
-
-        val commaMatches = Regex("([0-9]{1,3}(?:,[0-9]{3})+)(?:\\.[0-9]+)?").findAll(text).toList()
-        for (m in commaMatches.asReversed()) {
-            val valLong = (m.groups[1]?.value ?: "").replace(",", "").toLongOrNull() ?: 0L
-            if (valLong > 0L) return valLong
-        }
-
-        val plainMatches = Regex("([0-9]+)(?:\\.[0-9]+)?").findAll(text).toList()
-        for (m in plainMatches.asReversed()) {
-            val valLong = (m.groups[1]?.value ?: "").toLongOrNull() ?: 0L
-            if (valLong > 0L) return valLong
-        }
-        return 0L
+        return extractNumbersList(text).lastOrNull() ?: 0L
     }
 }
