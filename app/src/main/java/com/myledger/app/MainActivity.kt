@@ -64,11 +64,10 @@ class MainActivity : Activity() {
         var category: String
     )
 
-    private data class QuadrupleInput(
+    private data class TripleItemInput(
         val nameEdit: EditText,
-        val qtyEdit: EditText,
-        val amtEdit: EditText,
-        val catSpinner: Spinner
+        val catSpinner: Spinner,
+        val amtEdit: EditText
     )
 
     private lateinit var rootLayout: LinearLayout
@@ -326,7 +325,7 @@ class MainActivity : Activity() {
     private fun formatSubItemsSummary(items: List<SubItemDraft>): String {
         val nf = NumberFormat.getNumberInstance(Locale.KOREA)
         return items.joinToString("\n") {
-            "• [${it.category}] ${it.name} (${it.qty}개) : ${nf.format(it.amount)}원"
+            "• [${it.category}] ${it.name} : ${nf.format(it.amount)}원"
         }
     }
 
@@ -338,10 +337,10 @@ class MainActivity : Activity() {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val name = obj.optString("name", "").trim().ifEmpty { "품목 ${i + 1}" }
-                val qty = obj.optInt("qty", 1).coerceAtLeast(1)
+                val cat = obj.optString("category", "기타").ifBlank { "기타" }
                 val amt = obj.optLong("amount", 0L)
                 blocks.add(
-                    "[${i + 1}] $name\n    · 수량: ${qty}개\n    · 가격: ${nf.format(amt)}원"
+                    "[${i + 1}] $name\n    · 카테고리: $cat\n    · 가격: ${nf.format(amt)}원"
                 )
             }
             if (blocks.isEmpty()) "(없음)" else blocks.joinToString("\n\n")
@@ -354,7 +353,7 @@ class MainActivity : Activity() {
         val baseCat = recordObj.optString("category", "기타")
         if (subItems.isEmpty()) return baseCat
         val cats = subItems.map { it.category.ifBlank { baseCat } }.distinct()
-        return if (cats.size == 1) cats.first() else cats.joinToString("·")
+        return if (cats.isEmpty()) baseCat else cats.joinToString("·")
     }
 
     private fun formatPaymentFlowText(recordObj: JSONObject): String {
@@ -4144,7 +4143,7 @@ class MainActivity : Activity() {
         val merchantInput = makeInput("제목 / 결제처", "예: 쿠팡, Google Play, 농협 → 토뱅이정현")
         val fromInput = makeInput("보낸 곳 / 결제수단 (선택)", "예: 국민 신용카드, Toss: 이정*")
         val toInput = makeInput("받는 곳 / 입금 계좌 (선택)", "예: 쿠팡 또는 토뱅이정현")
-        val itemInput = makeInput("상세 품목 및 개별 금액 (선택)", "예: • [식비] 바나나 (1개) : 5,540원", multiLine = true)
+        val itemInput = makeInput("상세 품목 및 개별 금액 (선택)", "예: • [식비] 바나나 : 5,540원", multiLine = true)
         val qtyInput = makeInput("총 수량 (선택)", "예: 2개")
         val amountInput = makeInput("합산 금액 (원)", "숫자만 입력", isNumber = true)
 
@@ -4582,7 +4581,7 @@ class MainActivity : Activity() {
         val amtEdit = makeLabeledInput("합산 금액 (원)", oldAmt.toString(), isNumber = true)
 
         container.addView(TextView(this).apply {
-            text = "세부 품목 목록 (품목별 카테고리·수량·금액 지정)"
+            text = "세부 품목 목록 (품목별 카테고리·금액 지정)"
             textSize = sp(12.5f)
             setTextColor(labelColor)
             setTypeface(null, Typeface.BOLD)
@@ -4594,7 +4593,7 @@ class MainActivity : Activity() {
         }
         container.addView(subItemsHost)
 
-        val itemEditsList = mutableListOf<QuadrupleInput>()
+        val itemEditsList = mutableListOf<TripleItemInput>()
 
         fun rebuildSubItemViews() {
             subItemsHost.removeAllViews()
@@ -4651,20 +4650,13 @@ class MainActivity : Activity() {
                 }
                 itemBox.addView(nameEd)
 
-                val numRow = LinearLayout(this).apply {
+                val catAmtRow = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = dp(6) }
+                    gravity = Gravity.CENTER_VERTICAL
                 }
-                val qtyEd = EditText(this).apply {
-                    setText(draft.qty.toString())
-                    hint = "수량"
-                    textSize = sp(13f)
-                    inputType = InputType.TYPE_CLASS_NUMBER
-                    styleDialogEditText(this, isDark)
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.45f).apply {
+                val sCatIdx = NotificationParser.CATEGORIES.indexOf(draft.category).coerceAtLeast(0)
+                val sCatSp = makeThemedSpinner(isDark, NotificationParser.CATEGORIES, sCatIdx).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                         rightMargin = dp(6)
                     }
                 }
@@ -4676,16 +4668,12 @@ class MainActivity : Activity() {
                     styleDialogEditText(this, isDark)
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 }
-                numRow.addView(qtyEd)
-                numRow.addView(itemAmtEd)
-                itemBox.addView(numRow)
-
-                val sCatIdx = NotificationParser.CATEGORIES.indexOf(draft.category).coerceAtLeast(0)
-                val sCatSp = makeThemedSpinner(isDark, NotificationParser.CATEGORIES, sCatIdx)
-                itemBox.addView(sCatSp)
+                catAmtRow.addView(sCatSp)
+                catAmtRow.addView(itemAmtEd)
+                itemBox.addView(catAmtRow)
 
                 subItemsHost.addView(itemBox)
-                itemEditsList.add(QuadrupleInput(nameEd, qtyEd, itemAmtEd, sCatSp))
+                itemEditsList.add(TripleItemInput(nameEd, sCatSp, itemAmtEd))
             }
         }
 
@@ -4735,7 +4723,6 @@ class MainActivity : Activity() {
                     2 -> "trn"
                     else -> "exp"
                 }
-                val newCat = catSpinner.selectedItem.toString()
                 val newFrom = fromEdit.text.toString().trim()
                 val newTo = toEdit.text.toString().trim()
                 var newMerchant = merchantEdit.text.toString().trim().ifEmpty { oldMerchant }
@@ -4746,21 +4733,24 @@ class MainActivity : Activity() {
                 }
 
                 val collectedItems = mutableListOf<SubItemDraft>()
-                var totalQtyCount = 0
                 for (q in itemEditsList) {
                     val iName = q.nameEdit.text.toString().trim()
-                    val iQty = q.qtyEdit.text.toString().trim().toIntOrNull()?.coerceAtLeast(1) ?: 1
-                    val iAmt = q.amtEdit.text.toString().trim().toLongOrNull() ?: 0L
                     val iCat = q.catSpinner.selectedItem.toString()
+                    val iAmt = q.amtEdit.text.toString().trim().toLongOrNull() ?: 0L
                     if (iName.isNotEmpty() || iAmt > 0L) {
-                        collectedItems.add(SubItemDraft(iName.ifEmpty { "세부 품목" }, iQty, iAmt, iCat))
-                        totalQtyCount += iQty
+                        collectedItems.add(SubItemDraft(iName.ifEmpty { "세부 품목" }, 1, iAmt, iCat))
                     }
+                }
+
+                val newCat = if (collectedItems.isNotEmpty()) {
+                    collectedItems.map { it.category }.distinct().joinToString("·")
+                } else {
+                    catSpinner.selectedItem.toString()
                 }
 
                 val newItemsJson = serializeSubItems(collectedItems)
                 val newItemText = if (collectedItems.isNotEmpty()) formatSubItemsSummary(collectedItems) else ""
-                val newQtyText = if (collectedItems.isNotEmpty()) "${totalQtyCount}개" else recordObj.optString("quantity", "")
+                val newQtyText = if (collectedItems.isNotEmpty()) "${collectedItems.size}개" else recordObj.optString("quantity", "")
                 val newAmt = amtEdit.text.toString().trim().toLongOrNull() ?: oldAmt
                 val newRaw = rawEdit.text.toString().trim()
 
