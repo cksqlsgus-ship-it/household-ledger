@@ -288,7 +288,7 @@ object NotificationParser {
                                 val iAmt = itObj.optLong("amount", 0L)
                                 val iCat = itObj.optString("category", resolvedCategory)
                                 qtySum += iQty
-                                lines.add("• [$iCat]$iName (${iQty}개) : ${nf.format(iAmt)}원")
+                                lines.add("• [$iCat] $iName (${iQty}개) : ${nf.format(iAmt)}원")
                             }
                             itemSummary = lines.joinToString("\n")
                             if (totalQuantity.isBlank() && qtySum > 0) {
@@ -453,13 +453,13 @@ object NotificationParser {
         }
 
         for (blk in blocks) {
-            val moneyLines = blk.filter { extractFirstNumber(it) > 0L && (it.contains("원") || it.matches(Regex("^[0-9,]+$"))) }
+            val moneyLines = blk.filter { extractFirstNumber(it) > 0L && (it.contains("원") || it.matches(Regex("""^[0-9,]+$"""))) }
             if (moneyLines.isEmpty()) continue
 
             val amt = extractFirstNumber(moneyLines.last())
             if (amt <= 0L) continue
 
-            val qtyLine = blk.firstOrNull { it.matches(Regex("^[0-9]{1,3}$")) }
+            val qtyLine = blk.firstOrNull { it.matches(Regex("""^[0-9]{1,3}$""")) }
             val qty = qtyLine?.toIntOrNull()?.coerceAtLeast(1) ?: 1
 
             val nameCandidates = blk.filter { l ->
@@ -492,8 +492,8 @@ object NotificationParser {
                 result = result.replace(frag, " ")
             }
         }
-        return result.replace(Regex("[ \\t]+"), " ")
-            .replace(Regex("\\n\\s*\\n+"), "\n")
+        return result.replace(Regex("""[ \t]+"""), " ")
+            .replace(Regex("""\n\s*\n+"""), "\n")
             .trim()
     }
 
@@ -667,57 +667,35 @@ object NotificationParser {
 
     private fun parseDigitsToLong(raw: String): Long {
         val intPart = raw.substringBefore(".")
-        val digits = intPart.replace(Regex("[^0-9]"), "")
+        val digits = intPart.replace(Regex("""[^0-9]"""), "")
         return digits.toLongOrNull() ?: 0L
     }
 
+    private fun extractNumbersList(text: String): List<Long> {
+        val out = mutableListOf<Long>()
+        val matches = Regex("""[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+""").findAll(text)
+        for (m in matches) {
+            val v = m.value.replace(",", "").toLongOrNull() ?: 0L
+            if (v > 0L) out.add(v)
+        }
+        return out
+    }
+
     private fun extractFirstNumber(text: String): Long {
-        val currencyMatches = Regex(
-            "(?i)(?:₩|\\$\vert{}USD\vert{}JPY\vert{}EUR\vert{}GBP)?\\s*([0-9]{1,3}(?:,[0-9]{3})+\vert{}[0-9]+)(?:\\.[0-9]+)?\\s*(?:원\vert{}KRW\vert{}USD\vert{}JPY\vert{}EUR\vert{}GBP)\vert{}(?:₩\vert{}\\$|USD|JPY|EUR|GBP)\\s*([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\\.[0-9]+)?"
-        ).findAll(text)
-
-        for (m in currencyMatches) {
-            val rawNum = (m.groups[1]?.value ?: m.groups[2]?.value ?: "").replace(",", "")
-            val valLong = rawNum.toLongOrNull() ?: 0L
-            if (valLong > 0L) return valLong
+        val currencyMatch = Regex("""(?:₩|\$|USD|JPY|EUR|GBP)\s*[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,3}(?:,[0-9]{3})+\s*(?:원|KRW|USD|JPY|EUR|GBP)""").find(text)
+        if (currencyMatch != null) {
+            val v = extractNumbersList(currencyMatch.value).firstOrNull()
+            if (v != null && v > 0L) return v
         }
-
-        val commaMatches = Regex("([0-9]{1,3}(?:,[0-9]{3})+)(?:\\.[0-9]+)?").findAll(text)
-        for (m in commaMatches) {
-            val valLong = (m.groups[1]?.value ?: "").replace(",", "").toLongOrNull() ?: 0L
-            if (valLong > 0L) return valLong
-        }
-
-        val plainMatches = Regex("([0-9]+)(?:\\.[0-9]+)?").findAll(text)
-        for (m in plainMatches) {
-            val valLong = (m.groups[1]?.value ?: "").toLongOrNull() ?: 0L
-            if (valLong > 0L) return valLong
-        }
-        return 0L
+        return extractNumbersList(text).firstOrNull() ?: 0L
     }
 
     private fun extractLastNumber(text: String): Long {
-        val currencyMatches = Regex(
-            "(?i)(?:₩|\\$\vert{}USD\vert{}JPY\vert{}EUR\vert{}GBP)?\\s*([0-9]{1,3}(?:,[0-9]{3})+\vert{}[0-9]+)(?:\\.[0-9]+)?\\s*(?:원\vert{}KRW\vert{}USD\vert{}JPY\vert{}EUR\vert{}GBP)\vert{}(?:₩\vert{}\\$|USD|JPY|EUR|GBP)\\s*([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\\.[0-9]+)?"
-        ).findAll(text).toList()
-
+        val currencyMatches = Regex("""(?:₩|\$|USD|JPY|EUR|GBP)\s*[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,3}(?:,[0-9]{3})+\s*(?:원|KRW|USD|JPY|EUR|GBP)""").findAll(text).toList()
         for (m in currencyMatches.asReversed()) {
-            val rawNum = (m.groups[1]?.value ?: m.groups[2]?.value ?: "").replace(",", "")
-            val valLong = rawNum.toLongOrNull() ?: 0L
-            if (valLong > 0L) return valLong
+            val v = extractNumbersList(m.value).lastOrNull()
+            if (v != null && v > 0L) return v
         }
-
-        val commaMatches = Regex("([0-9]{1,3}(?:,[0-9]{3})+)(?:\\.[0-9]+)?").findAll(text).toList()
-        for (m in commaMatches.asReversed()) {
-            val valLong = (m.groups[1]?.value ?: "").replace(",", "").toLongOrNull() ?: 0L
-            if (valLong > 0L) return valLong
-        }
-
-        val plainMatches = Regex("([0-9]+)(?:\\.[0-9]+)?").findAll(text).toList()
-        for (m in plainMatches.asReversed()) {
-            val valLong = (m.groups[1]?.value ?: "").toLongOrNull() ?: 0L
-            if (valLong > 0L) return valLong
-        }
-        return 0L
+        return extractNumbersList(text).lastOrNull() ?: 0L
     }
 }
