@@ -188,6 +188,82 @@ class MainActivity : Activity() {
         activeAnalysisRightScrollView?.let { lastAnalysisRightScrollY = it.scrollY }
     }
 
+    private fun applyTemplatesToExistingRecords(): Int {
+        val templates = LedgerStorage.getParserTemplates(this)
+        if (templates.isEmpty()) return 0
+
+        val allRecords = LedgerStorage.getRecords(this)
+        var updatedCount = 0
+
+        for (i in 0 until allRecords.length()) {
+            val obj = allRecords.optJSONObject(i) ?: continue
+            val rawText = obj.optString("raw", "").trim()
+            if (rawText.isEmpty()) continue
+
+            val recordId = obj.optString("id", "")
+            if (recordId.isEmpty()) continue
+
+            val parsed = NotificationParser.parse(this, "", rawText)
+            if (!parsed.shouldSave || parsed.amount <= 0L) continue
+
+            val currentType = obj.optString("type", "exp")
+            val currentCat = obj.optString("category", "기타")
+            val currentMerchant = obj.optString("merchant", obj.optString("desc", ""))
+            val currentFrom = obj.optString("fromAccount", "")
+            val currentTo = obj.optString("toAccount", "")
+            val currentItem = obj.optString("item", "")
+            val currentQty = obj.optString("quantity", "")
+            val currentAmt = obj.optLong("amount", 0L)
+            val currentItemsJson = obj.optString("itemsJson", "[]")
+            val currentImg = obj.optString("imagePath", "")
+            val currentDate = obj.optString("date", "")
+            val currentTs = getRecordTimestamp(obj)
+
+            val newMerchant = parsed.merchant.ifBlank { currentMerchant }
+            val newItem = parsed.itemSummary.ifBlank { currentItem }
+            val newQty = parsed.totalQuantity.ifBlank { currentQty }
+            val newAmt = if (parsed.amount > 0L) parsed.amount else currentAmt
+            val newItemsJson = if (parsed.itemsJson.isNotBlank() && parsed.itemsJson != "[]") {
+                parsed.itemsJson
+            } else {
+                currentItemsJson
+            }
+
+            val changed = (parsed.type != currentType) ||
+                (parsed.category != currentCat) ||
+                (newMerchant != currentMerchant) ||
+                (parsed.fromAccount != currentFrom) ||
+                (parsed.toAccount != currentTo) ||
+                (newItem != currentItem) ||
+                (newQty != currentQty) ||
+                (newAmt != currentAmt) ||
+                (newItemsJson != currentItemsJson)
+
+            if (changed) {
+                LedgerStorage.updateRecord(
+                    context = this,
+                    id = recordId,
+                    type = parsed.type,
+                    category = parsed.category,
+                    merchant = newMerchant,
+                    fromAccount = parsed.fromAccount,
+                    toAccount = parsed.toAccount,
+                    item = newItem,
+                    quantity = newQty,
+                    amount = newAmt,
+                    raw = rawText,
+                    imagePath = currentImg,
+                    dateStr = currentDate,
+                    timestamp = currentTs,
+                    itemsJson = newItemsJson
+                )
+                updatedCount += 1
+            }
+        }
+
+        return updatedCount
+    }
+
     private fun parseSubItems(recordObj: JSONObject): List<SubItemDraft> {
         val fallbackCat = recordObj.optString("category", "기타")
         val fallbackAmt = recordObj.optLong("amount", 0L)
@@ -2671,10 +2747,11 @@ class MainActivity : Activity() {
             applyRow.addView(makePillButton(isDark, "바뀐 규칙 적용 (보류함 + 기존 내역)") {
                 val (promoted, ignored) = LedgerStorage.reprocessUnmatchedAlerts(this)
                 val existingChanged = LedgerStorage.applyAutoRulesToExistingRecords(this)
+                val tplUpdated = applyTemplatesToExistingRecords()
                 refreshUI()
                 Toast.makeText(
                     this,
-                    "보류함 기록 ${promoted}건 / 무시 ${ignored}건 / 기존 내역 ${existingChanged}건 반영됨",
+                    "보류함 기록 ${promoted}건 / 무시 ${ignored}건 / 분류 ${existingChanged}건 / 양식 반영 ${tplUpdated}건",
                     Toast.LENGTH_LONG
                 ).show()
             })
