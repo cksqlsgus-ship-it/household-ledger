@@ -449,77 +449,45 @@ object NotificationParser {
         if (lines.isEmpty()) return MultiItemResult(itemsArr, fragments)
 
         val blocks = mutableListOf<List<String>>()
-        val currentBlock = mutableListOf<String>()
+        val current = mutableListOf<String>()
 
         for (line in lines) {
-            if (line == "결제 정보" || line == "상품 가격" || line.startsWith("할인금액") || line.startsWith("배송비") || line.startsWith("총 결제금액")) {
-                if (currentBlock.isNotEmpty()) {
-                    blocks.add(currentBlock.toList())
-                    currentBlock.clear()
-                }
-                break
-            }
-            currentBlock.add(line)
+            current.add(line)
             if (blockEndMarker.isNotBlank() && line.contains(blockEndMarker, ignoreCase = true)) {
-                blocks.add(currentBlock.toList())
-                currentBlock.clear()
+                blocks.add(current.toList())
+                current.clear()
             }
         }
-        if (currentBlock.isNotEmpty()) {
-            val hasMoney = currentBlock.any { extractFirstNumber(it) > 0L && (it.contains("원") || it.matches(Regex("""^[0-9,]+$"""))) }
-            if (hasMoney) {
-                blocks.add(currentBlock.toList())
-            }
+        if (current.isNotEmpty()) {
+            blocks.add(current.toList())
         }
-
-        val headerSkipWords = setOf(
-            "쿠팡에서 주문하신 구매내역을 안내드립니다.",
-            "로켓배송 상품",
-            "구매 상세정보 확인 >",
-            "구매 상세내역",
-            "쿠팡가",
-            "수량",
-            "구매금액",
-            "판매자",
-            "고객센터",
-            "구매하신 내역을 확인해 주세요!"
-        )
 
         for (blk in blocks) {
-            val moneyLines = blk.filter { extractFirstNumber(it) > 0L && (it.contains("원") || it.matches(Regex("""^[0-9,]+$"""))) }
-            if (moneyLines.isEmpty()) continue
+            var candidateName = ""
+            for (line in blk) {
+                val hasMoney = extractFirstNumber(line) > 0L && (line.contains("원") || Regex("""^[+-]?[0-9]{1,3}(?:,[0-9]{3})+$""").matches(line))
+                val isPureNumber = Regex("""^[+-]?[0-9]+(?:\.[0-9]+)?$""").matches(line)
+                val isMarker = blockEndMarker.isNotBlank() && line.contains(blockEndMarker, ignoreCase = true)
 
-            val amt = extractFirstNumber(moneyLines.last())
-            if (amt <= 0L) continue
-
-            val qtyLine = blk.firstOrNull { it.matches(Regex("""^[0-9]{1,3}$""")) }
-            val qty = qtyLine?.toIntOrNull()?.coerceAtLeast(1) ?: 1
-
-            val nameCandidates = blk.filter { l ->
-                l != qtyLine &&
-                    !moneyLines.contains(l) &&
-                    !l.endsWith("(주)") &&
-                    !l.startsWith("내일(") &&
-                    !headerSkipWords.contains(l)
-            }
-            val itemName = nameCandidates.firstOrNull() ?: continue
-
-            itemsArr.put(
-                JSONObject().apply {
-                    put("name", itemName)
-                    put("qty", qty)
-                    put("amount", amt)
-                    put("category", defaultCategory)
+                if (hasMoney) {
+                    val amt = extractFirstNumber(line)
+                    if (amt > 0L && candidateName.isNotEmpty()) {
+                        itemsArr.put(
+                            JSONObject().apply {
+                                put("name", candidateName)
+                                put("qty", 1)
+                                put("amount", amt)
+                                put("category", defaultCategory)
+                            }
+                        )
+                        fragments.add(candidateName)
+                        fragments.add(line)
+                        candidateName = ""
+                    }
+                } else if (!isPureNumber && !isMarker) {
+                    candidateName = line
                 }
-            )
-            fragments.add(itemName)
-            for (mLine in moneyLines) {
-                fragments.add(mLine)
             }
-            if (qtyLine != null) {
-                fragments.add(qtyLine)
-            }
-            blk.firstOrNull { it.endsWith("(주)") }?.let { fragments.add(it) }
         }
 
         return MultiItemResult(itemsArr, fragments)
