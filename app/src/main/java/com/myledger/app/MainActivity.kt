@@ -44,6 +44,26 @@ class MainActivity : Activity() {
         private const val REQ_PICK_IMAGE = 1001
     }
 
+    private data class ModeOption(
+        val code: String,
+        val koreanLabel: String
+    )
+
+    private data class FieldExtractorInputs(
+        val options: List<ModeOption>,
+        val spinner: Spinner,
+        val valueEdit: EditText,
+        val startEdit: EditText,
+        val endEdit: EditText
+    )
+
+    private data class SubItemDraft(
+        var name: String,
+        var qty: Int,
+        var amount: Long,
+        var category: String
+    )
+
     private lateinit var rootLayout: LinearLayout
     private lateinit var contentHost: FrameLayout
     private lateinit var navDivider: View
@@ -159,6 +179,95 @@ class MainActivity : Activity() {
     private fun captureScrollPositions() {
         activeAllScrollView?.let { lastAllScrollY = it.scrollY }
         activeAnalysisRightScrollView?.let { lastAnalysisRightScrollY = it.scrollY }
+    }
+
+    private fun parseSubItems(recordObj: JSONObject): List<SubItemDraft> {
+        val fallbackCat = recordObj.optString("category", "기타")
+        val fallbackAmt = recordObj.optLong("amount", 0L)
+        val rawJson = recordObj.optString("itemsJson", "[]")
+        val result = mutableListOf<SubItemDraft>()
+
+        try {
+            val arr = JSONArray(rawJson)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val name = obj.optString("name", "").trim()
+                val qty = obj.optInt("qty", 1).coerceAtLeast(1)
+                val amt = obj.optLong("amount", 0L)
+                val cat = obj.optString("category", fallbackCat).ifBlank { fallbackCat }
+                if (name.isNotEmpty() || amt > 0L) {
+                    result.add(SubItemDraft(name.ifEmpty { "품목 ${i + 1}" }, qty, amt, cat))
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        if (result.isEmpty()) {
+            val itemText = recordObj.optString("item", "").trim()
+            if (itemText.isNotEmpty()) {
+                for (line in itemText.lineSequence().map { it.trim().removePrefix("•").trim() }.filter { it.isNotEmpty() }) {
+                    val lineAmt = extractAmountFromText(line).let { if (it > 0L) it else fallbackAmt }
+                    val catMatch = NotificationParser.CATEGORIES.firstOrNull { line.startsWith("[$it]") } ?: fallbackCat
+                    val cleanName = line.replace(Regex("^\\[[^\\]]+\\]\\s*"), "")
+                        .substringBefore(" : ")
+                        .trim()
+                        .ifEmpty { line }
+                    result.add(SubItemDraft(cleanName, 1, lineAmt, catMatch))
+                }
+            }
+        }
+
+        return result
+    }
+
+    private fun extractAmountFromText(text: String): Long {
+        val m = Regex("([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)\\s*원").find(text)
+        return m?.groups?.get(1)?.value?.replace(",", "")?.toLongOrNull() ?: 0L
+    }
+
+    private fun serializeSubItems(items: List<SubItemDraft>): String {
+        val arr = JSONArray()
+        for (it in items) {
+            arr.put(
+                JSONObject().apply {
+                    put("name", it.name.trim())
+                    put("qty", it.qty.coerceAtLeast(1))
+                    put("amount", it.amount.coerceAtLeast(0L))
+                    put("category", it.category)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun formatSubItemsSummary(items: List<SubItemDraft>): String {
+        val nf = NumberFormat.getNumberInstance(Locale.KOREA)
+        return items.joinToString("\n") {
+            "• [${it.category}] ${it.name} (${it.qty}개) : ${nf.format(it.amount)}원"
+        }
+    }
+
+    private fun formatCardCategorySummary(recordObj: JSONObject, subItems: List<SubItemDraft>): String {
+        val baseCat = recordObj.optString("category", "기타")
+        if (subItems.isEmpty()) return baseCat
+        val cats = subItems.map { it.category.ifBlank { baseCat } }.distinct()
+        return if (cats.size == 1) cats.first() else cats.joinToString("·")
+    }
+
+    private fun formatPaymentFlowText(recordObj: JSONObject): String {
+        val type = recordObj.optString("type", "exp")
+        val fromAcc = recordObj.optString("fromAccount", "").trim()
+        val toAcc = recordObj.optString("toAccount", "").trim()
+        val merchant = recordObj.optString("merchant", recordObj.optString("desc", "")).trim()
+
+        return when {
+            type == "trn" -> "${fromAcc.ifEmpty { "출금 계좌" }} → ${toAcc.ifEmpty { merchant.ifEmpty { "입금 계좌" } }}"
+            fromAcc.isNotEmpty() && toAcc.isNotEmpty() -> "$fromAcc → $toAcc"
+            fromAcc.isNotEmpty() && merchant.isNotEmpty() -> "$fromAcc → $merchant"
+            fromAcc.isNotEmpty() -> "$fromAcc → 결제"
+            toAcc.isNotEmpty() -> "결제 → $toAcc"
+            else -> ""
+        }
     }
 
     private fun refreshUI() {
@@ -563,7 +672,7 @@ class MainActivity : Activity() {
         container.addView(detailSummaryCard)
 
         container.addView(TextView(this).apply {
-            text = "계좌 결제·이체 내역 ${summary.matchedRecords.size}건 (눌러서 상세 · 수정)"
+            text = "계좌 결제·이체 내역 ${summary.matchedRecords.size}건 (눌러서 세부 품목 · 수정)"
             setTextColor(textSecondary)
             textSize = sp(12f)
             setTypeface(null, Typeface.BOLD)
@@ -1209,9 +1318,10 @@ class MainActivity : Activity() {
             val amount = obj.optLong("amount", 0L)
             val date = obj.optString("date", "")
             val raw = obj.optString("raw", "")
+            val itemsJson = obj.optString("itemsJson", "[]")
 
             if (queryLower.isNotEmpty()) {
-                val searchable = "$merchant $fromAcc $toAcc $item $category $raw $date".lowercase(Locale.KOREA)
+                val searchable = "$merchant $fromAcc $toAcc $item $category $raw $date $itemsJson".lowercase(Locale.KOREA)
                 if (!searchable.contains(queryLower)) continue
             }
 
@@ -1322,7 +1432,7 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER_VERTICAL
             }
             val searchInput = EditText(this).apply {
-                hint = "결제처, 통장명, 품목 검색..."
+                hint = "결제처, 통장명, 세부 품목 검색..."
                 setText(currentQuery)
                 textSize = sp(13f)
                 isSingleLine = true
@@ -1407,7 +1517,7 @@ class MainActivity : Activity() {
         }
 
         container.addView(TextView(this).apply {
-            text = "내역 ${filteredList.size}건 · 최신순 (눌러서 상세 · 수정)"
+            text = "결제 요약 ${filteredList.size}건 · 눌러서 세부 품목 보기/정리"
             setTextColor(textSecondary)
             textSize = sp(12f)
             setTypeface(null, Typeface.BOLD)
@@ -1444,10 +1554,24 @@ class MainActivity : Activity() {
             val obj = allRecords.getJSONObject(i)
             if (!isWithinPeriod(obj)) continue
             periodRecords.add(obj)
-            val cat = obj.optString("category", "기타")
-            catCountInPeriod[cat] = (catCountInPeriod[cat] ?: 0) + 1
-            if (obj.optString("type", "exp") == "exp") {
-                periodAllExp += obj.optLong("amount", 0L)
+            val type = obj.optString("type", "exp")
+            val amount = obj.optLong("amount", 0L)
+            val subItems = parseSubItems(obj)
+
+            if (subItems.isNotEmpty()) {
+                val distinctCats = subItems.map { it.category }.distinct()
+                for (c in distinctCats) {
+                    catCountInPeriod[c] = (catCountInPeriod[c] ?: 0) + 1
+                }
+                if (type == "exp") {
+                    periodAllExp += subItems.sumOf { it.amount }.let { if (it > 0L) it else amount }
+                }
+            } else {
+                val cat = obj.optString("category", "기타")
+                catCountInPeriod[cat] = (catCountInPeriod[cat] ?: 0) + 1
+                if (type == "exp") {
+                    periodAllExp += amount
+                }
             }
         }
 
@@ -1557,35 +1681,68 @@ class MainActivity : Activity() {
         var selTrn = 0L
         val targetRecords = mutableListOf<JSONObject>()
         val catAllAmtMap = mutableMapOf<String, Long>()
-        val merchantAmtMap = mutableMapOf<String, Long>()
+        val itemAmtMap = mutableMapOf<String, Long>()
 
         for (obj in periodRecords) {
             val cat = obj.optString("category", "기타")
             val type = obj.optString("type", "exp")
             val amount = obj.optLong("amount", 0L)
             val merchant = obj.optString("merchant", obj.optString("desc", "기타"))
+            val subItems = parseSubItems(obj)
 
-            catAllAmtMap[cat] = (catAllAmtMap[cat] ?: 0L) + amount
+            if (subItems.isNotEmpty()) {
+                for (si in subItems) {
+                    val sCat = si.category.ifBlank { cat }
+                    val sAmt = if (si.amount > 0L) si.amount else amount
+                    catAllAmtMap[sCat] = (catAllAmtMap[sCat] ?: 0L) + sAmt
 
-            if (selectedAnalysisCategory != "전체" && cat != selectedAnalysisCategory) continue
-
-            targetRecords.add(obj)
-            when (type) {
-                "inc" -> {
-                    selInc += amount
-                    if (selectedAnalysisCategory == "수입") {
-                        merchantAmtMap[merchant] = (merchantAmtMap[merchant] ?: 0L) + amount
+                    val matchesCat = (selectedAnalysisCategory == "전체" || sCat == selectedAnalysisCategory)
+                    if (matchesCat) {
+                        when (type) {
+                            "inc" -> {
+                                selInc += sAmt
+                                if (selectedAnalysisCategory == "수입") {
+                                    itemAmtMap[si.name] = (itemAmtMap[si.name] ?: 0L) + sAmt
+                                }
+                            }
+                            "trn" -> {
+                                selTrn += sAmt
+                                if (selectedAnalysisCategory == "이체/계좌이동") {
+                                    itemAmtMap[si.name] = (itemAmtMap[si.name] ?: 0L) + sAmt
+                                }
+                            }
+                            else -> {
+                                selExp += sAmt
+                                itemAmtMap[si.name] = (itemAmtMap[si.name] ?: 0L) + sAmt
+                            }
+                        }
                     }
                 }
-                "trn" -> {
-                    selTrn += amount
-                    if (selectedAnalysisCategory == "이체/계좌이동") {
-                        merchantAmtMap[merchant] = (merchantAmtMap[merchant] ?: 0L) + amount
-                    }
+                if (selectedAnalysisCategory == "전체" || subItems.any { it.category == selectedAnalysisCategory }) {
+                    targetRecords.add(obj)
                 }
-                else -> {
-                    selExp += amount
-                    merchantAmtMap[merchant] = (merchantAmtMap[merchant] ?: 0L) + amount
+            } else {
+                catAllAmtMap[cat] = (catAllAmtMap[cat] ?: 0L) + amount
+                if (selectedAnalysisCategory == "전체" || cat == selectedAnalysisCategory) {
+                    targetRecords.add(obj)
+                    when (type) {
+                        "inc" -> {
+                            selInc += amount
+                            if (selectedAnalysisCategory == "수입") {
+                                itemAmtMap[merchant] = (itemAmtMap[merchant] ?: 0L) + amount
+                            }
+                        }
+                        "trn" -> {
+                            selTrn += amount
+                            if (selectedAnalysisCategory == "이체/계좌이동") {
+                                itemAmtMap[merchant] = (itemAmtMap[merchant] ?: 0L) + amount
+                            }
+                        }
+                        else -> {
+                            selExp += amount
+                            itemAmtMap[merchant] = (itemAmtMap[merchant] ?: 0L) + amount
+                        }
+                    }
                 }
             }
         }
@@ -1638,7 +1795,7 @@ class MainActivity : Activity() {
 
         if (selectedAnalysisCategory == "전체") {
             pieCard.addView(TextView(this).apply {
-                text = "원형 그래프 (표시할 카테고리 선택)"
+                text = "세부 품목 기준 카테고리 비중"
                 setTextColor(textPrimary)
                 textSize = sp(13f)
                 setTypeface(null, Typeface.BOLD)
@@ -1685,30 +1842,28 @@ class MainActivity : Activity() {
             selectorScroll.addView(selectorRow)
             pieCard.addView(selectorScroll)
 
-            val selectedEntries = catAllAmtMap.entries
+            catAllAmtMap.entries
                 .filter { pieIncludedCategories.contains(it.key) && it.value > 0L }
                 .sortedByDescending { it.value }
-
-            selectedEntries.forEachIndexed { idx, (cat, amt) ->
-                slices.add(PieSlice(cat, amt, sliceColors[idx % sliceColors.size]))
-            }
+                .forEachIndexed { idx, (cat, amt) ->
+                    slices.add(PieSlice(cat, amt, sliceColors[idx % sliceColors.size]))
+                }
         } else {
             pieCard.addView(TextView(this).apply {
-                text = "[$selectedAnalysisCategory] 항목별 비중 원형 그래프"
+                text = "[$selectedAnalysisCategory] 세부 품목별 비중"
                 setTextColor(textPrimary)
                 textSize = sp(13f)
                 setTypeface(null, Typeface.BOLD)
                 setPadding(0, 0, 0, dp(8))
             })
 
-            val sortedMerchants = merchantAmtMap.entries
+            itemAmtMap.entries
                 .filter { it.value > 0L }
                 .sortedByDescending { it.value }
                 .take(7)
-
-            sortedMerchants.forEachIndexed { idx, (merchant, amt) ->
-                slices.add(PieSlice(merchant, amt, sliceColors[idx % sliceColors.size]))
-            }
+                .forEachIndexed { idx, (label, amt) ->
+                    slices.add(PieSlice(label, amt, sliceColors[idx % sliceColors.size]))
+                }
         }
 
         val pieTotal = slices.sumOf { it.value }
@@ -1906,7 +2061,7 @@ class MainActivity : Activity() {
 
         if (statusPairs.isEmpty()) {
             rightContent.addView(TextView(this).apply {
-                text = "등록된 고정 지출이 없습니다.\n'+ 고정비 추가'로 월세, 관리비, 구독료 등을 등록해 보세요."
+                text = "등록된 고정 지출이 없습니다.\n'+ 고정비 추가'로 월세, 관리비, 통신비, 유튜브 등을 등록해 보세요."
                 setTextColor(textSecondary)
                 textSize = sp(12f)
                 gravity = Gravity.CENTER
@@ -2028,7 +2183,7 @@ class MainActivity : Activity() {
                             merchant = fe.title,
                             fromAccount = "",
                             toAccount = "",
-                            item = "• ${fe.title} (1건) : ${nf.format(fe.amount.toLong())}원",
+                            item = "• [고정 지출] ${fe.title} (1건) : ${nf.format(fe.amount.toLong())}원",
                             quantity = "1건",
                             amount = fe.amount,
                             dateStr = dStr,
@@ -2379,7 +2534,6 @@ class MainActivity : Activity() {
         groupCard.addView(rowEmail)
         groupCard.addView(makeDivider(isDark))
 
-        // --- 단어 통과 · 무시 · 자동 분류 규칙 ---
         val rulesHeaderRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -2502,7 +2656,6 @@ class MainActivity : Activity() {
         }
         groupCard.addView(makeDivider(isDark))
 
-        // --- 미분류 · 보류 알림 목록 ---
         val unmatchedAlerts = LedgerStorage.getUnmatchedAlerts(this)
         val unmatchedHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -2596,7 +2749,6 @@ class MainActivity : Activity() {
         groupCard.addView(unmatchedBox)
         groupCard.addView(makeDivider(isDark))
 
-        // --- 양식 규칙 (템플릿) ---
         val tplHeaderRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -2614,7 +2766,7 @@ class MainActivity : Activity() {
             setTypeface(null, Typeface.BOLD)
         })
         tplTitleCol.addView(TextView(this).apply {
-            text = "이름별로 포함·제외 단어와 종류, 결제처/계좌/품목/금액/수량 추출 기준 관리"
+            text = "세부 품목 선추출 · 품목 문자 제외 · 인식 순서 및 추출 기준 관리"
             setTextColor(textSecondary)
             textSize = sp(12f)
             setPadding(0, dp(3), 0, 0)
@@ -2693,7 +2845,9 @@ class MainActivity : Activity() {
                 })
 
                 tCard.addView(TextView(this).apply {
-                    text = "품목:${tpl.itemMode} · 금액:${tpl.amountMode} · 수량:${tpl.quantityMode}"
+                    val multiDesc = if (tpl.multiItemEnabled) "세부품목 다중(${tpl.multiItemBlockEnd})" else "품목:${tpl.itemMode}"
+                    val exItemDesc = if (tpl.excludeExtractedItems) "품목문자 제외" else "원문유지"
+                    text = "$multiDesc · $exItemDesc · 순서:${tpl.extractionOrder}"
                     setTextColor(textSecondary)
                     textSize = sp(10.5f)
                     setPadding(0, dp(2), 0, 0)
@@ -2947,19 +3101,40 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private data class FieldExtractorInputs(
-        val spinner: Spinner,
-        val valueEdit: EditText,
-        val startEdit: EditText,
-        val endEdit: EditText
-    )
+    private fun findModeIndex(options: List<ModeOption>, code: String): Int {
+        val normalized = code.trim().uppercase(Locale.KOREA)
+        val idx = options.indexOfFirst { it.code == normalized }
+        return if (idx >= 0) idx else 0
+    }
+
+    private fun getSelectedModeCode(inputs: FieldExtractorInputs): String {
+        val pos = inputs.spinner.selectedItemPosition
+        return inputs.options.getOrElse(pos) { inputs.options.first() }.code
+    }
 
     private fun showParserTemplateDialog(existing: ParserTemplate?) {
         val isDark = LedgerStorage.isDarkMode(this)
         val labelColor = if (isDark) Color.parseColor("#E5E7EB") else Color.parseColor("#374151")
         val secColor = if (isDark) Color.parseColor("#98989D") else Color.parseColor("#6B7280")
 
-        val scroll = ScrollView(this)
+        var savedDialogScrollY = 0
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            setOnScrollChangeListener { _, _, scrollY, _, _ ->
+                if (scrollY > 0 || savedDialogScrollY == 0) {
+                    savedDialogScrollY = scrollY
+                }
+            }
+        }
+
+        fun keepDialogScrollPosition() {
+            val targetY = savedDialogScrollY
+            if (targetY > 0) {
+                scroll.post { scroll.scrollTo(0, targetY) }
+                scroll.postDelayed({ scroll.scrollTo(0, targetY) }, 120L)
+            }
+        }
+
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(14), dp(18), dp(10))
@@ -2994,15 +3169,27 @@ class MainActivity : Activity() {
             return edit
         }
 
-        val nameEdit = addTextEdit("규칙 이름", existing?.name ?: "", "예: Google Play 구독")
-        val includeEdit = addTextEdit("인식할 포함 단어 (쉼표로 구분)", existing?.includeWords ?: "", "예: Google Play, 정기 결제")
-        val excludeEdit = addTextEdit("제외할 단어 (쉼표로 구분 · 해당 줄 제외)", existing?.excludeWords ?: "", "예: 부터: 매월, 언제든지 취소")
+        fun attachScrollPreserveListener(spinner: Spinner) {
+            spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    keepDialogScrollPosition()
+                }
+                override fun onNothingSelected(parent: AdapterView<*>?) {
+                    keepDialogScrollPosition()
+                }
+            }
+        }
+
+        val nameEdit = addTextEdit("규칙 이름", existing?.name ?: "", "예: 쿠팡 다품목 주문")
+        val includeEdit = addTextEdit("인식할 포함 단어 (쉼표로 구분)", existing?.includeWords ?: "", "예: 쿠팡, 구매금액, 판매자")
+        val excludeEdit = addTextEdit("제외할 단어 (쉼표로 구분 · 해당 줄 제외)", existing?.excludeWords ?: "", "예: 할인금액, 배송비")
 
         addSectionTitle("분류 종류 및 카테고리")
         val actionKeys = listOf("exp", "inc", "trn", "delete")
         val actionLabels = listOf("- (지출)", "+ (수입)", "⇄ (이체)", "🗑 (자동삭제)")
         val initActionIdx = actionKeys.indexOf(existing?.actionType ?: "exp").coerceAtLeast(0)
         val actionSpinner = makeThemedSpinner(isDark, actionLabels, initActionIdx)
+        attachScrollPreserveListener(actionSpinner)
         box.addView(actionSpinner)
 
         val catIdx = NotificationParser.CATEGORIES.indexOf(existing?.category ?: "기타").coerceAtLeast(0)
@@ -3012,12 +3199,94 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(6) }
         }
+        attachScrollPreserveListener(catSpinner)
         box.addView(catSpinner)
+
+        addSectionTitle("세부 품목 선추출 및 본문 제외 설정")
+        var multiItemOn = existing?.multiItemEnabled ?: false
+        var excludeItemsOn = existing?.excludeExtractedItems ?: true
+
+        val multiToggleBtn = makePillButton(isDark, "여러 세부 품목 블록 자동 분리", multiItemOn) {
+            multiItemOn = !multiItemOn
+            refreshUI()
+        }
+        // 다이얼로그 내에서 토글 상태가 즉시 바뀌도록 텍스트 갱신
+        val multiBtnView = TextView(this).apply {
+            text = if (multiItemOn) "✓ 여러 세부 품목 블록 자동 분리 (켜짐)" else "여러 세부 품목 블록 자동 분리 (꺼짐)"
+            textSize = sp(12f)
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(if (multiItemOn) Color.WHITE else labelColor)
+            background = roundBg(
+                if (multiItemOn) Color.parseColor("#B93844")
+                else if (isDark) Color.parseColor("#2C2C2E") else Color.parseColor("#E5E5EA"),
+                14
+            )
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) }
+        }
+        box.addView(multiBtnView)
+
+        val blockEndEdit = addTextEdit(
+            "세부 품목 블록 끝 기준 문자",
+            existing?.multiItemBlockEnd ?: "판매자",
+            "예: 판매자"
+        )
+
+        val excludeItemsBtnView = TextView(this).apply {
+            text = if (excludeItemsOn) "✓ 추출된 세부 품목 문자를 원문에서 제외하고 다음 인식 (켜짐)" else "추출된 세부 품목 문자를 원문에서 제외하고 다음 인식 (꺼짐)"
+            textSize = sp(12f)
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(if (excludeItemsOn) Color.WHITE else labelColor)
+            background = roundBg(
+                if (excludeItemsOn) Color.parseColor("#B93844")
+                else if (isDark) Color.parseColor("#2C2C2E") else Color.parseColor("#E5E5EA"),
+                14
+            )
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6), bottomMargin = dp(4) }
+        }
+        box.addView(excludeItemsBtnView)
+
+        multiBtnView.setOnClickListener {
+            multiItemOn = !multiItemOn
+            multiBtnView.text = if (multiItemOn) "✓ 여러 세부 품목 블록 자동 분리 (켜짐)" else "여러 세부 품목 블록 자동 분리 (꺼짐)"
+            multiBtnView.setTextColor(if (multiItemOn) Color.WHITE else labelColor)
+            multiBtnView.background = roundBg(
+                if (multiItemOn) Color.parseColor("#B93844")
+                else if (isDark) Color.parseColor("#2C2C2E") else Color.parseColor("#E5E5EA"),
+                14
+            )
+            keepDialogScrollPosition()
+        }
+
+        excludeItemsBtnView.setOnClickListener {
+            excludeItemsOn = !excludeItemsOn
+            excludeItemsBtnView.text = if (excludeItemsOn) "✓ 추출된 세부 품목 문자를 원문에서 제외하고 다음 인식 (켜짐)" else "추출된 세부 품목 문자를 원문에서 제외하고 다음 인식 (꺼짐)"
+            excludeItemsBtnView.setTextColor(if (excludeItemsOn) Color.WHITE else labelColor)
+            excludeItemsBtnView.background = roundBg(
+                if (excludeItemsOn) Color.parseColor("#B93844")
+                else if (isDark) Color.parseColor("#2C2C2E") else Color.parseColor("#E5E5EA"),
+                14
+            )
+            keepDialogScrollPosition()
+        }
+
+        val orderEdit = addTextEdit(
+            "인식 순서 (ITEMS, AMOUNT, FROM_ACCOUNT, TO_ACCOUNT, MERCHANT, QUANTITY)",
+            existing?.extractionOrder ?: "ITEMS,AMOUNT,FROM_ACCOUNT,TO_ACCOUNT,MERCHANT,QUANTITY",
+            "예: ITEMS,AMOUNT,FROM_ACCOUNT,MERCHANT,QUANTITY"
+        )
 
         fun addExtractorBlock(
             fieldLabel: String,
-            modes: List<String>,
-            initialMode: String,
+            options: List<ModeOption>,
+            initialCode: String,
             initialValue: String,
             initialStart: String,
             initialEnd: String,
@@ -3026,8 +3295,9 @@ class MainActivity : Activity() {
             endHint: String
         ): FieldExtractorInputs {
             addSectionTitle(fieldLabel)
-            val modeIdx = modes.indexOf(initialMode.uppercase(Locale.KOREA)).coerceAtLeast(0)
-            val spinner = makeThemedSpinner(isDark, modes, modeIdx)
+            val modeIdx = findModeIndex(options, initialCode)
+            val spinner = makeThemedSpinner(isDark, options.map { it.koreanLabel }, modeIdx)
+            attachScrollPreserveListener(spinner)
             box.addView(spinner)
 
             val valueEdit = addTextEdit("고정값 또는 기준 문자", initialValue, valueHint).apply {
@@ -3070,80 +3340,94 @@ class MainActivity : Activity() {
             rangeRow.addView(endEdit)
             box.addView(rangeRow)
 
-            return FieldExtractorInputs(spinner, valueEdit, startEdit, endEdit)
+            return FieldExtractorInputs(options, spinner, valueEdit, startEdit, endEdit)
         }
 
-        val textModes = listOf("AUTO", "FIXED", "AFTER", "BEFORE", "BETWEEN")
-        val amountModes = listOf("FIRST", "LAST", "FIXED", "AFTER", "BEFORE", "BETWEEN")
+        val textOptions = listOf(
+            ModeOption("AUTO", "자동"),
+            ModeOption("FIXED", "고정"),
+            ModeOption("AFTER", "~뒤 (~다음)"),
+            ModeOption("BEFORE", "~앞 (~이전)"),
+            ModeOption("BETWEEN", "~사이 (두 문자 사이)")
+        )
+
+        val amountOptions = listOf(
+            ModeOption("FIRST", "첫 번째 금액"),
+            ModeOption("LAST", "마지막 금액"),
+            ModeOption("FIXED", "고정 금액"),
+            ModeOption("AFTER", "~뒤 금액"),
+            ModeOption("BEFORE", "~앞 금액"),
+            ModeOption("BETWEEN", "~사이 금액")
+        )
 
         val itemInputs = addExtractorBlock(
-            fieldLabel = "품목 매칭 기준 (AUTO / FIXED / AFTER / BEFORE / BETWEEN)",
-            modes = textModes,
-            initialMode = existing?.itemMode ?: "AUTO",
+            fieldLabel = "단일 품목 매칭 기준",
+            options = textOptions,
+            initialCode = existing?.itemMode ?: "AUTO",
             initialValue = existing?.itemValue ?: "",
             initialStart = existing?.itemStart ?: "",
             initialEnd = existing?.itemEnd ?: "",
-            valueHint = "고정 품목명 또는 AFTER/BEFORE 기준 문자",
+            valueHint = "고정 품목명 또는 ~뒤/~앞 기준 문자",
             startHint = "시작 문자 (예: 품목:)",
             endHint = "끝 문자 (예: ₩)"
         )
 
         val amountInputs = addExtractorBlock(
-            fieldLabel = "금액 매칭 기준 (FIRST / LAST / FIXED / AFTER / BEFORE / BETWEEN)",
-            modes = amountModes,
-            initialMode = existing?.amountMode ?: "FIRST",
+            fieldLabel = "총 금액 매칭 기준",
+            options = amountOptions,
+            initialCode = existing?.amountMode ?: "FIRST",
             initialValue = existing?.amountValue ?: "",
             initialStart = existing?.amountStart ?: "",
             initialEnd = existing?.amountEnd ?: "",
-            valueHint = "고정 금액(숫자) 또는 AFTER/BEFORE 기준 문자",
+            valueHint = "고정 금액(숫자) 또는 ~뒤/~앞 기준 문자",
             startHint = "시작 문자 (예: 합계)",
             endHint = "끝 문자 (예: 원)"
         )
 
         val quantityInputs = addExtractorBlock(
-            fieldLabel = "수량 매칭 기준 (AUTO / FIXED / AFTER / BEFORE / BETWEEN)",
-            modes = textModes,
-            initialMode = existing?.quantityMode ?: "AUTO",
+            fieldLabel = "총 수량 매칭 기준",
+            options = textOptions,
+            initialCode = existing?.quantityMode ?: "AUTO",
             initialValue = existing?.quantityValue ?: "",
             initialStart = existing?.quantityStart ?: "",
             initialEnd = existing?.quantityEnd ?: "",
-            valueHint = "고정 수량(예: 1개) 또는 기준 문자",
+            valueHint = "고정 수량(예: 1개) 또는 ~뒤/~앞 기준 문자",
             startHint = "시작 문자 (예: 수량:)",
             endHint = "끝 문자 (예: 개)"
         )
 
         val merchantInputs = addExtractorBlock(
             fieldLabel = "결제처/제목 매칭 기준",
-            modes = textModes,
-            initialMode = existing?.merchantMode ?: "AUTO",
+            options = textOptions,
+            initialCode = existing?.merchantMode ?: "AUTO",
             initialValue = existing?.merchantValue ?: "",
             initialStart = existing?.merchantStart ?: "",
             initialEnd = existing?.merchantEnd ?: "",
-            valueHint = "고정 결제처(예: Google Play) 또는 기준 문자",
+            valueHint = "고정 결제처(예: 쿠팡) 또는 ~뒤/~앞 기준 문자",
             startHint = "시작 문자",
             endHint = "끝 문자"
         )
 
         val fromAccInputs = addExtractorBlock(
             fieldLabel = "보낸 곳 / 결제수단 매칭 기준",
-            modes = textModes,
-            initialMode = existing?.fromAccountMode ?: "AUTO",
+            options = textOptions,
+            initialCode = existing?.fromAccountMode ?: "AUTO",
             initialValue = existing?.fromAccountValue ?: "",
             initialStart = existing?.fromAccountStart ?: "",
             initialEnd = existing?.fromAccountEnd ?: "",
-            valueHint = "고정 결제수단 또는 기준 문자",
+            valueHint = "고정 결제수단 또는 ~뒤/~앞 기준 문자",
             startHint = "시작 문자",
             endHint = "끝 문자"
         )
 
         val toAccInputs = addExtractorBlock(
             fieldLabel = "받는 곳 / 입금 계좌 매칭 기준",
-            modes = textModes,
-            initialMode = existing?.toAccountMode ?: "AUTO",
+            options = textOptions,
+            initialCode = existing?.toAccountMode ?: "AUTO",
             initialValue = existing?.toAccountValue ?: "",
             initialStart = existing?.toAccountStart ?: "",
             initialEnd = existing?.toAccountEnd ?: "",
-            valueHint = "고정 계좌 또는 기준 문자",
+            valueHint = "고정 계좌 또는 ~뒤/~앞 기준 문자",
             startHint = "시작 문자",
             endHint = "끝 문자"
         )
@@ -3179,6 +3463,8 @@ class MainActivity : Activity() {
 
                 val actionCode = actionKeys.getOrElse(actionSpinner.selectedItemPosition) { "exp" }
                 val selectedCat = catSpinner.selectedItem.toString()
+                val cleanOrder = orderEdit.text.toString().trim()
+                    .ifEmpty { "ITEMS,AMOUNT,FROM_ACCOUNT,TO_ACCOUNT,MERCHANT,QUANTITY" }
 
                 val built = ParserTemplate(
                     id = existing?.id ?: "",
@@ -3187,27 +3473,31 @@ class MainActivity : Activity() {
                     excludeWords = excludeEdit.text.toString().trim(),
                     actionType = actionCode,
                     category = selectedCat,
-                    merchantMode = merchantInputs.spinner.selectedItem.toString(),
+                    multiItemEnabled = multiItemOn,
+                    multiItemBlockEnd = blockEndEdit.text.toString().trim().ifEmpty { "판매자" },
+                    excludeExtractedItems = excludeItemsOn,
+                    extractionOrder = cleanOrder,
+                    merchantMode = getSelectedModeCode(merchantInputs),
                     merchantValue = merchantInputs.valueEdit.text.toString().trim(),
                     merchantStart = merchantInputs.startEdit.text.toString().trim(),
                     merchantEnd = merchantInputs.endEdit.text.toString().trim(),
-                    fromAccountMode = fromAccInputs.spinner.selectedItem.toString(),
+                    fromAccountMode = getSelectedModeCode(fromAccInputs),
                     fromAccountValue = fromAccInputs.valueEdit.text.toString().trim(),
                     fromAccountStart = fromAccInputs.startEdit.text.toString().trim(),
                     fromAccountEnd = fromAccInputs.endEdit.text.toString().trim(),
-                    toAccountMode = toAccInputs.spinner.selectedItem.toString(),
+                    toAccountMode = getSelectedModeCode(toAccInputs),
                     toAccountValue = toAccInputs.valueEdit.text.toString().trim(),
                     toAccountStart = toAccInputs.startEdit.text.toString().trim(),
                     toAccountEnd = toAccInputs.endEdit.text.toString().trim(),
-                    itemMode = itemInputs.spinner.selectedItem.toString(),
+                    itemMode = getSelectedModeCode(itemInputs),
                     itemValue = itemInputs.valueEdit.text.toString().trim(),
                     itemStart = itemInputs.startEdit.text.toString().trim(),
                     itemEnd = itemInputs.endEdit.text.toString().trim(),
-                    amountMode = amountInputs.spinner.selectedItem.toString(),
+                    amountMode = getSelectedModeCode(amountInputs),
                     amountValue = amountInputs.valueEdit.text.toString().trim(),
                     amountStart = amountInputs.startEdit.text.toString().trim(),
                     amountEnd = amountInputs.endEdit.text.toString().trim(),
-                    quantityMode = quantityInputs.spinner.selectedItem.toString(),
+                    quantityMode = getSelectedModeCode(quantityInputs),
                     quantityValue = quantityInputs.valueEdit.text.toString().trim(),
                     quantityStart = quantityInputs.startEdit.text.toString().trim(),
                     quantityEnd = quantityInputs.endEdit.text.toString().trim()
@@ -3317,17 +3607,20 @@ class MainActivity : Activity() {
 
         for (obj in sortedRecords) {
             val type = obj.optString("type", "exp")
-            val category = obj.optString("category", "기타")
             val merchant = obj.optString("merchant", obj.optString("desc", ""))
-            val fromAcc = obj.optString("fromAccount", "")
-            val toAcc = obj.optString("toAccount", "")
-            val balanceInfo = obj.optString("balanceInfo", "")
-            val item = obj.optString("item", "")
-            val quantity = obj.optString("quantity", "")
             val amount = obj.optLong("amount", 0L)
             val date = obj.optString("date", "")
             val imagePath = obj.optString("imagePath", "")
             val isAuto = obj.optBoolean("auto", false)
+
+            val subItems = parseSubItems(obj)
+            val categorySummary = formatCardCategorySummary(obj, subItems)
+            val flowText = formatPaymentFlowText(obj)
+            val subCountText = if (subItems.isNotEmpty()) {
+                "세부 품목 ${subItems.size}개"
+            } else {
+                obj.optString("quantity", "").ifBlank { "세부 품목 0개" }
+            }
 
             val sign = when (type) {
                 "inc" -> "+"
@@ -3361,36 +3654,31 @@ class MainActivity : Activity() {
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
 
-            val topMeta = buildString {
-                append("[$category]")
-                if (quantity.isNotEmpty()) append(" · $quantity")
+            val metaLine = buildString {
+                append("[$categorySummary]")
+                append(" · $subCountText")
                 if (isAuto) append(" · 자동")
                 if (imagePath.isNotEmpty() && File(imagePath).exists()) append(" · 첨부")
             }
             leftCol.addView(TextView(this).apply {
-                text = topMeta
+                text = metaLine
                 setTextColor(textSecondary)
-                textSize = sp(10f)
+                textSize = sp(10.5f)
                 setTypeface(null, Typeface.BOLD)
             })
 
             leftCol.addView(TextView(this).apply {
                 text = merchant
                 setTextColor(entryColor)
-                textSize = sp(if (compact) 14f else 15f)
+                textSize = sp(if (compact) 14f else 15.5f)
                 setTypeface(null, Typeface.BOLD)
                 setPadding(0, dp(2), 0, dp(2))
             })
 
             val subLine = buildString {
                 append(date)
-                if (type == "trn" && (fromAcc.isNotEmpty() || toAcc.isNotEmpty())) {
-                    append(" · 출금:${fromAcc.ifEmpty { "-" }} → 입금:${toAcc.ifEmpty { "-" }}")
-                } else if (fromAcc.isNotEmpty()) {
-                    append(" · $fromAcc")
-                }
-                if (balanceInfo.isNotEmpty()) {
-                    append(" ($balanceInfo)")
+                if (flowText.isNotEmpty()) {
+                    append(" · $flowText")
                 }
             }
             leftCol.addView(TextView(this).apply {
@@ -3403,32 +3691,22 @@ class MainActivity : Activity() {
             val rightCol = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.END
-                setPadding(dp(6), 0, 0, 0)
-            }
-            if (item.contains("\n")) {
-                rightCol.addView(TextView(this).apply {
-                    text = "총 결제금액"
-                    setTextColor(textSecondary)
-                    textSize = sp(9f)
-                })
+                setPadding(dp(8), 0, 0, 0)
             }
             rightCol.addView(TextView(this).apply {
                 text = "$sign${nf.format(amount.toLong())}원"
                 setTextColor(entryColor)
-                textSize = sp(if (compact) 13f else 15f)
+                textSize = sp(if (compact) 13.5f else 15.5f)
                 setTypeface(null, Typeface.BOLD)
+            })
+            rightCol.addView(TextView(this).apply {
+                text = "상세/품목 ▶"
+                setTextColor(textSecondary)
+                textSize = sp(10f)
+                setPadding(0, dp(2), 0, 0)
             })
             topRow.addView(rightCol)
             itemCard.addView(topRow)
-
-            if (item.isNotEmpty()) {
-                itemCard.addView(TextView(this).apply {
-                    text = item
-                    setTextColor(textSecondary)
-                    textSize = sp(if (compact) 11f else 12f)
-                    setPadding(0, dp(6), 0, 0)
-                })
-            }
 
             targetContainer.addView(itemCard)
         }
@@ -3519,15 +3797,15 @@ class MainActivity : Activity() {
 
         val merchantInput = makeInput("제목 / 결제처", "예: 쿠팡, Google Play, 농협 → 토뱅이정현")
         val fromInput = makeInput("보낸 곳 / 결제수단 (선택)", "예: 국민 신용카드, Toss: 이정*")
-        val toInput = makeInput("받는 곳 / 입금 계좌 (선택)", "예: 토뱅이정현")
-        val itemInput = makeInput("상세 품목 및 개별 금액 (선택)", "예: • Google One (1개월) : 29,000원", multiLine = true)
-        val qtyInput = makeInput("총 수량 (선택)", "예: 총 2개")
-        val amountInput = makeInput("금액 (원)", "숫자만 입력", isNumber = true)
+        val toInput = makeInput("받는 곳 / 입금 계좌 (선택)", "예: 쿠팡 또는 토뱅이정현")
+        val itemInput = makeInput("상세 품목 및 개별 금액 (선택)", "예: • [식비] 바나나 (1개) : 5,540원", multiLine = true)
+        val qtyInput = makeInput("총 수량 (선택)", "예: 2개")
+        val amountInput = makeInput("합산 금액 (원)", "숫자만 입력", isNumber = true)
 
         scroll.addView(container)
 
         AlertDialog.Builder(this, getDialogTheme(isDark))
-            .setTitle("내역 직접 추가")
+            .setTitle("1회 결제 내역 추가")
             .setView(scroll)
             .setPositiveButton("저장") { _, _ ->
                 val rawMerchant = merchantInput.text.toString().trim()
@@ -3818,6 +4096,8 @@ class MainActivity : Activity() {
         captureScrollPositions()
         val isDark = LedgerStorage.isDarkMode(this)
         val labelColor = if (isDark) Color.parseColor("#E5E7EB") else Color.parseColor("#374151")
+        val cardBg = if (isDark) Color.parseColor("#252528") else Color.parseColor("#F3F4F6")
+        val nf = NumberFormat.getNumberInstance(Locale.KOREA)
 
         val recordId = recordObj.optString("id", "")
         val oldType = recordObj.optString("type", "exp")
@@ -3825,14 +4105,13 @@ class MainActivity : Activity() {
         val oldMerchant = recordObj.optString("merchant", recordObj.optString("desc", ""))
         val oldFrom = recordObj.optString("fromAccount", "")
         val oldTo = recordObj.optString("toAccount", "")
-        val oldItem = recordObj.optString("item", "")
-        val oldQty = recordObj.optString("quantity", "")
         val oldAmt = recordObj.optLong("amount", 0L)
         val oldRaw = recordObj.optString("raw", "")
-        val itemsJsonStr = recordObj.optString("itemsJson", "[]")
         var editedDateStr = recordObj.optString("date", "")
         var editedTimestamp = getRecordTimestamp(recordObj).let { if (it > 0L) it else System.currentTimeMillis() }
         pendingImagePath = recordObj.optString("imagePath", "")
+
+        val subItems = parseSubItems(recordObj).toMutableList()
 
         val scroll = ScrollView(this)
         val container = LinearLayout(this).apply {
@@ -3942,7 +4221,7 @@ class MainActivity : Activity() {
                 textSize = sp(14f)
                 if (isNumber) inputType = InputType.TYPE_CLASS_NUMBER
                 if (multiLine) {
-                    minLines = 3
+                    minLines = 2
                     isSingleLine = false
                 }
                 styleDialogEditText(this, isDark)
@@ -3951,40 +4230,155 @@ class MainActivity : Activity() {
             return edit
         }
 
-        val merchantEdit = makeLabeledInput("제목 / 이동 경로", oldMerchant)
+        val merchantEdit = makeLabeledInput("제목 / 결제처", oldMerchant)
         val fromEdit = makeLabeledInput("보낸 곳 / 결제수단", oldFrom)
-        val toEdit = makeLabeledInput("받는 곳 / 입금 계좌", oldTo)
-        val itemEdit = makeLabeledInput("상세 품목 및 개별 금액", oldItem, multiLine = true)
-        val qtyEdit = makeLabeledInput("총 수량", oldQty)
-        val amtEdit = makeLabeledInput("금액 (원)", oldAmt.toString(), isNumber = true)
-        val rawEdit = makeLabeledInput("결제 요약 및 원본 전문", oldRaw, multiLine = true)
+        val toEdit = makeLabeledInput("받는 곳 / 결제처·계좌", oldTo)
+        val amtEdit = makeLabeledInput("합산 금액 (원)", oldAmt.toString(), isNumber = true)
 
-        val parsedItemsArr = try { JSONArray(itemsJsonStr) } catch (_: Exception) { JSONArray() }
-        var dialogRef: AlertDialog? = null
+        container.addView(TextView(this).apply {
+            text = "세부 품목 목록 (품목별 카테고리·수량·금액 지정)"
+            textSize = sp(12.5f)
+            setTextColor(labelColor)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, dp(12), 0, dp(6))
+        })
 
-        if (parsedItemsArr.length() >= 2) {
-            val splitBtn = makePillButton(isDark, "${parsedItemsArr.length()}개 품목을 각각 별도 내역으로 분리", isActive = true) {
-                LedgerStorage.splitRecordIntoItems(
-                    context = this@MainActivity,
-                    recordObj = recordObj,
-                    itemsArr = parsedItemsArr
-                )
-                dialogRef?.dismiss()
-                refreshUI()
-                Toast.makeText(this@MainActivity, "${parsedItemsArr.length()}건의 개별 내역으로 분리되었습니다.", Toast.LENGTH_SHORT).show()
-            }.apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(12) }
-            }
-            container.addView(splitBtn)
+        val subItemsHost = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
         }
+        container.addView(subItemsHost)
+
+        val itemEditsList = mutableListOf<QuadrupleInput>()
+
+        fun rebuildSubItemViews() {
+            subItemsHost.removeAllViews()
+            itemEditsList.clear()
+
+            subItems.forEachIndexed { idx, draft ->
+                val itemBox = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = roundBg(cardBg, 12)
+                    setPadding(dp(10), dp(10), dp(10), dp(10))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(8) }
+                }
+
+                val topRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(6) }
+                }
+                topRow.addView(TextView(this).apply {
+                    text = "세부 품목 ${idx + 1}"
+                    textSize = sp(11.5f)
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(labelColor)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                topRow.addView(TextView(this).apply {
+                    text = "삭제"
+                    textSize = sp(11.5f)
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(Color.parseColor("#E56B6F"))
+                    setPadding(dp(8), dp(2), dp(2), dp(2))
+                    setOnClickListener {
+                        subItems.removeAt(idx)
+                        rebuildSubItemViews()
+                    }
+                })
+                itemBox.addView(topRow)
+
+                val nameEd = EditText(this).apply {
+                    setText(draft.name)
+                    hint = "품목명"
+                    textSize = sp(13f)
+                    styleDialogEditText(this, isDark)
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(6) }
+                }
+                itemBox.addView(nameEd)
+
+                val numRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(6) }
+                }
+                val qtyEd = EditText(this).apply {
+                    setText(draft.qty.toString())
+                    hint = "수량"
+                    textSize = sp(13f)
+                    inputType = InputType.TYPE_CLASS_NUMBER
+                    styleDialogEditText(this, isDark)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.45f).apply {
+                        rightMargin = dp(6)
+                    }
+                }
+                val itemAmtEd = EditText(this).apply {
+                    setText(draft.amount.toString())
+                    hint = "금액(원)"
+                    textSize = sp(13f)
+                    inputType = InputType.TYPE_CLASS_NUMBER
+                    styleDialogEditText(this, isDark)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                numRow.addView(qtyEd)
+                numRow.addView(itemAmtEd)
+                itemBox.addView(numRow)
+
+                val sCatIdx = NotificationParser.CATEGORIES.indexOf(draft.category).coerceAtLeast(0)
+                val sCatSp = makeThemedSpinner(isDark, NotificationParser.CATEGORIES, sCatIdx)
+                itemBox.addView(sCatSp)
+
+                subItemsHost.addView(itemBox)
+                itemEditsList.add(QuadrupleInput(nameEd, qtyEd, itemAmtEd, sCatSp))
+            }
+        }
+
+        rebuildSubItemViews()
+
+        val addSubBtn = makePillButton(isDark, "+ 세부 품목 추가", isActive = true) {
+            subItems.add(SubItemDraft("", 1, 0L, catSpinner.selectedItem.toString()))
+            rebuildSubItemViews()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(2), bottomMargin = dp(6) }
+        }
+        container.addView(addSubBtn)
+
+        val syncSumBtn = makePillButton(isDark, "세부 품목 합계로 총액 맞추기") {
+            var sum = 0L
+            for (q in itemEditsList) {
+                sum += q.amtEdit.text.toString().trim().toLongOrNull() ?: 0L
+            }
+            if (sum > 0L) {
+                amtEdit.setText(sum.toString())
+                Toast.makeText(this, "합산 금액이 ${nf.format(sum)}원으로 반영되었습니다.", Toast.LENGTH_SHORT).show()
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+        container.addView(syncSumBtn)
+
+        val rawEdit = makeLabeledInput("원본 알림/영수증 전문", oldRaw, multiLine = true)
 
         scroll.addView(container)
 
-        dialogRef = AlertDialog.Builder(this, getDialogTheme(isDark))
-            .setTitle("내역 상세 및 수정")
+        AlertDialog.Builder(this, getDialogTheme(isDark))
+            .setTitle("1회 결제 상세 및 세부 품목 정리")
             .setView(scroll)
             .setPositiveButton("저장") { _, _ ->
                 val newType = when (typeSpinner.selectedItemPosition) {
@@ -4001,8 +4395,23 @@ class MainActivity : Activity() {
                         newMerchant = "${newFrom.ifEmpty { "출금" }} → ${newTo.ifEmpty { "입금" }}"
                     }
                 }
-                val newItem = itemEdit.text.toString().trim()
-                val newQty = qtyEdit.text.toString().trim()
+
+                val collectedItems = mutableListOf<SubItemDraft>()
+                var totalQtyCount = 0
+                for (q in itemEditsList) {
+                    val iName = q.nameEdit.text.toString().trim()
+                    val iQty = q.qtyEdit.text.toString().trim().toIntOrNull()?.coerceAtLeast(1) ?: 1
+                    val iAmt = q.amtEdit.text.toString().trim().toLongOrNull() ?: 0L
+                    val iCat = q.catSpinner.selectedItem.toString()
+                    if (iName.isNotEmpty() || iAmt > 0L) {
+                        collectedItems.add(SubItemDraft(iName.ifEmpty { "세부 품목" }, iQty, iAmt, iCat))
+                        totalQtyCount += iQty
+                    }
+                }
+
+                val newItemsJson = serializeSubItems(collectedItems)
+                val newItemText = if (collectedItems.isNotEmpty()) formatSubItemsSummary(collectedItems) else ""
+                val newQtyText = if (collectedItems.isNotEmpty()) "${totalQtyCount}개" else recordObj.optString("quantity", "")
                 val newAmt = amtEdit.text.toString().trim().toLongOrNull() ?: oldAmt
                 val newRaw = rawEdit.text.toString().trim()
 
@@ -4014,13 +4423,14 @@ class MainActivity : Activity() {
                     merchant = newMerchant,
                     fromAccount = newFrom,
                     toAccount = newTo,
-                    item = newItem,
-                    quantity = newQty,
+                    item = newItemText,
+                    quantity = newQtyText,
                     amount = newAmt,
                     raw = newRaw,
                     imagePath = pendingImagePath,
                     dateStr = editedDateStr,
-                    timestamp = editedTimestamp
+                    timestamp = editedTimestamp,
+                    itemsJson = newItemsJson
                 )
                 dialogImageView = null
                 refreshUI()
@@ -4035,6 +4445,13 @@ class MainActivity : Activity() {
             }
             .show()
     }
+
+    private data class QuadrupleInput(
+        val nameEdit: EditText,
+        val qtyEdit: EditText,
+        val amtEdit: EditText,
+        val catSpinner: Spinner
+    )
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
