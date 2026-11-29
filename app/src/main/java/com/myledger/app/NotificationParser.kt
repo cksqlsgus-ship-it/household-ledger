@@ -271,31 +271,73 @@ object NotificationParser {
         for (step in orderedSteps) {
             when (step) {
                 "ITEMS" -> {
-                    val extracted = extractMultiItems(
-                        source = workingText,
-                        blockEndMarker = template.multiItemBlockEnd.trim(),
-                        defaultCategory = resolvedCategory
-                    )
-                    itemsArr = extracted.itemsArray
-                    if (itemsArr.length() > 0) {
-                        val lines = mutableListOf<String>()
-                        var qtySum = 0
-                        for (idx in 0 until itemsArr.length()) {
-                            val itObj = itemsArr.optJSONObject(idx) ?: continue
-                            val iName = itObj.optString("name", "")
-                            val iQty = itObj.optInt("qty", 1).coerceAtLeast(1)
-                            val iAmt = itObj.optLong("amount", 0L)
-                            val iCat = itObj.optString("category", resolvedCategory)
-                            qtySum += iQty
-                            lines.add("• [$iCat] $iName (${iQty}개) : ${nf.format(iAmt)}원")
+                    val customItem = extractTextField(
+                        source = cleanedText,
+                        mode = template.itemMode,
+                        fixedOrSingle = template.itemValue,
+                        startMarker = template.itemStart,
+                        endMarker = template.itemEnd,
+                        fallback = "",
+                        fullSourceFallback = cleanedText,
+                        stripAmountsIfRange = false
+                    ).trim()
+
+                    val mUpper = template.itemMode.trim().uppercase(Locale.KOREA)
+                    val hasCustomItemRule = mUpper != "AUTO" && customItem.isNotBlank()
+
+                    if (hasCustomItemRule) {
+                        val extractedAmt = extractAmountField(
+                            source = workingText,
+                            mode = template.amountMode,
+                            fixedOrMarker = template.amountValue,
+                            startMarker = template.amountStart,
+                            endMarker = template.amountEnd,
+                            fullSourceFallback = cleanedText
+                        )
+                        itemsArr = JSONArray().apply {
+                            put(
+                                JSONObject().apply {
+                                    put("name", customItem)
+                                    put("qty", 1)
+                                    put("amount", extractedAmt)
+                                    put("category", resolvedCategory)
+                                }
+                            )
                         }
-                        itemSummary = lines.joinToString("\n")
-                        if (totalQuantity.isBlank() && qtySum > 0) {
-                            totalQuantity = "${qtySum}개"
+                        itemSummary = "• [$resolvedCategory] $customItem (1개) : ${nf.format(extractedAmt)}원"
+                        if (totalQuantity.isBlank()) {
+                            totalQuantity = "1개"
                         }
-                    }
-                    if (template.excludeExtractedItems && extracted.consumedFragments.isNotEmpty()) {
-                        workingText = removeFragments(workingText, extracted.consumedFragments)
+                        if (template.excludeExtractedItems) {
+                            workingText = removeFragments(workingText, listOf(customItem))
+                        }
+                    } else {
+                        val extracted = extractMultiItems(
+                            source = workingText,
+                            blockEndMarker = template.multiItemBlockEnd.trim(),
+                            defaultCategory = resolvedCategory
+                        )
+                        itemsArr = extracted.itemsArray
+                        if (itemsArr.length() > 0) {
+                            val lines = mutableListOf<String>()
+                            var qtySum = 0
+                            for (idx in 0 until itemsArr.length()) {
+                                val itObj = itemsArr.optJSONObject(idx) ?: continue
+                                val iName = itObj.optString("name", "")
+                                val iQty = itObj.optInt("qty", 1).coerceAtLeast(1)
+                                val iAmt = itObj.optLong("amount", 0L)
+                                val iCat = itObj.optString("category", resolvedCategory)
+                                qtySum += iQty
+                                lines.add("• [$iCat] $iName (${iQty}개) : ${nf.format(iAmt)}원")
+                            }
+                            itemSummary = lines.joinToString("\n")
+                            if (totalQuantity.isBlank() && qtySum > 0) {
+                                totalQuantity = "${qtySum}개"
+                            }
+                        }
+                        if (template.excludeExtractedItems && extracted.consumedFragments.isNotEmpty()) {
+                            workingText = removeFragments(workingText, extracted.consumedFragments)
+                        }
                     }
                 }
                 "AMOUNT" -> {
@@ -421,20 +463,35 @@ object NotificationParser {
         val lines = source.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
         if (lines.isEmpty()) return MultiItemResult(itemsArr, fragments)
 
-        val stopPrefixes = listOf(
+        val labelOnlyWords = setOf(
             "결제 정보",
             "상품 가격",
             "할인금액",
             "배송비",
             "총 결제금액",
-            "받으시는 분"
+            "결제금액",
+            "결제일시",
+            "카드종류",
+            "승인번호",
+            "주문번호",
+            "할부기간",
+            "구매상점명",
+            "주문상품명",
+            "사이트주소",
+            "고객문의처",
+            "받으시는 분",
+            "쿠팡가",
+            "수량",
+            "구매금액",
+            "판매자"
         )
 
         var candidateName = ""
 
         for (line in lines) {
-            if (stopPrefixes.any { line == it || line.startsWith(it) }) {
-                break
+            if (labelOnlyWords.contains(line) || labelOnlyWords.any { line.startsWith("$it:") }) {
+                candidateName = ""
+                continue
             }
 
             val hasMoney = extractFirstNumber(line) > 0L &&
