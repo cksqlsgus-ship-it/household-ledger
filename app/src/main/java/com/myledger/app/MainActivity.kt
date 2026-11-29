@@ -3206,11 +3206,6 @@ class MainActivity : Activity() {
         var multiItemOn = existing?.multiItemEnabled ?: false
         var excludeItemsOn = existing?.excludeExtractedItems ?: true
 
-        val multiToggleBtn = makePillButton(isDark, "여러 세부 품목 블록 자동 분리", multiItemOn) {
-            multiItemOn = !multiItemOn
-            refreshUI()
-        }
-        // 다이얼로그 내에서 토글 상태가 즉시 바뀌도록 텍스트 갱신
         val multiBtnView = TextView(this).apply {
             text = if (multiItemOn) "✓ 여러 세부 품목 블록 자동 분리 (켜짐)" else "여러 세부 품목 블록 자동 분리 (꺼짐)"
             textSize = sp(12f)
@@ -3249,7 +3244,10 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(6), bottomMargin = dp(4) }
+            ).apply {
+                topMargin = dp(6)
+                bottomMargin = dp(4)
+            }
         }
         box.addView(excludeItemsBtnView)
 
@@ -4352,7 +4350,10 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(2), bottomMargin = dp(6) }
+            ).apply {
+                topMargin = dp(2)
+                bottomMargin = dp(6)
+            }
         }
         container.addView(addSubBtn)
 
