@@ -1,6 +1,9 @@
 package com.myledger.app
 
 import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.NumberFormat
 import java.util.Locale
 
 enum class FilterDecision {
@@ -141,70 +144,106 @@ object NotificationParser {
                 "trn" -> "trn"
                 else -> "exp"
             }
-            val defaultCat = if (baseType == "trn" && matchedTemplate.category == "기타") {
+            val baseCategory = if (baseType == "trn" && matchedTemplate.category == "기타") {
                 "이체/계좌이동"
             } else {
                 matchedTemplate.category.ifBlank { "기타" }
             }
-            val (resolvedType, resolvedCategory) = applyRuleOverride(baseType, defaultCat, classifyRule)
+            val (resolvedType, resolvedCategory) = applyRuleOverride(baseType, baseCategory, classifyRule)
 
             var workingText = cleanedText
-            var subItems: List<SubItemEntry> = emptyList()
-            var singleItemText = ""
-            var extractedAmount = 0L
+            var itemsArr = JSONArray()
+            var itemSummary = ""
+            var totalQuantity = ""
             var merchant = fallbackMerchant
             var fromAccount = ""
             var toAccount = ""
-            var quantity = ""
+            var amount = 0L
 
-            val steps = matchedTemplate.extractionOrder
+            val defaultOrder = listOf("ITEMS", "AMOUNT", "FROM_ACCOUNT", "TO_ACCOUNT", "MERCHANT", "QUANTITY")
+            val orderedSteps = matchedTemplate.extractionOrder
                 .split(",", "\n", "|")
                 .map { it.trim().uppercase(Locale.KOREA) }
                 .filter { it.isNotEmpty() }
-                .let { list ->
-                    if (list.contains("ITEMS")) list else listOf("ITEMS") + list
+                .distinct()
+                .let { custom ->
+                    val merged = custom.toMutableList()
+                    for (d in defaultOrder) {
+                        if (!merged.contains(d)) merged.add(d)
+                    }
+                    merged
                 }
 
-            for (step in steps) {
+            val nf = NumberFormat.getNumberInstance(Locale.KOREA)
+
+            for (step in orderedSteps) {
                 when (step) {
                     "ITEMS" -> {
-                        val result = extractSubItemsAndStrip(
-                            source = workingText,
-                            template = matchedTemplate,
-                            defaultCategory = resolvedCategory
-                        )
-                        subItems = result.subItems
-                        singleItemText = result.singleSummary
-                        if (matchedTemplate.excludeExtractedItemsFromBody) {
-                            workingText = result.remainingBody
+                        if (matchedTemplate.multiItemEnabled) {
+                            val extracted = extractMultiItems(
+                                source = workingText,
+                                blockEndMarker = matchedTemplate.multiItemBlockEnd.trim(),
+                                defaultCategory = resolvedCategory
+                            )
+                            itemsArr = extracted.itemsArray
+                            if (itemsArr.length() > 0) {
+                                val lines = mutableListOf<String>()
+                                var qtySum = 0
+                                for (idx in 0 until itemsArr.length()) {
+                                    val itObj = itemsArr.optJSONObject(idx) ?: continue
+                                    val iName = itObj.optString("name", "")
+                                    val iQty = itObj.optInt("qty", 1).coerceAtLeast(1)
+                                    val iAmt = itObj.optLong("amount", 0L)
+                                    val iCat = itObj.optString("category", resolvedCategory)
+                                    qtySum += iQty
+                                    lines.add("• [$iCat] $iName (${iQty}개) : ${nf.format(iAmt)}원")
+                                }
+                                itemSummary = lines.joinToString("\n")
+                                if (totalQuantity.isBlank() && qtySum > 0) {
+                                    totalQuantity = "${qtySum}개"
+                                }
+                            }
+                            if (matchedTemplate.excludeExtractedItems && extracted.consumedFragments.isNotEmpty()) {
+                                workingText = removeFragments(workingText, extracted.consumedFragments)
+                            }
+                        } else {
+                            val singleItem = extractTextField(
+                                source = workingText,
+                                mode = matchedTemplate.itemMode,
+                                fixedOrSingle = matchedTemplate.itemValue,
+                                startMarker = matchedTemplate.itemStart,
+                                endMarker = matchedTemplate.itemEnd,
+                                fallback = ""
+                            )
+                            if (singleItem.isNotBlank()) {
+                                itemSummary = singleItem
+                                val singleAmt = extractFirstNumber(singleItem)
+                                itemsArr = JSONArray().apply {
+                                    put(
+                                        JSONObject().apply {
+                                            put("name", singleItem)
+                                            put("qty", 1)
+                                            put("amount", singleAmt)
+                                            put("category", resolvedCategory)
+                                        }
+                                    )
+                                }
+                                if (matchedTemplate.excludeExtractedItems) {
+                                    workingText = removeFragments(workingText, listOf(singleItem))
+                                }
+                            }
                         }
                     }
                     "AMOUNT" -> {
-                        extractedAmount = if (matchedTemplate.amountMode.equals("SUM_ITEMS", ignoreCase = true) && subItems.isNotEmpty()) {
-                            subItems.sumOf { it.amount }
-                        } else {
-                            extractAmountField(
-                                source = workingText,
-                                mode = matchedTemplate.amountMode,
-                                fixedOrMarker = matchedTemplate.amountValue,
-                                startMarker = matchedTemplate.amountStart,
-                                endMarker = matchedTemplate.amountEnd,
-                                fallbackSubItems = subItems
-                            )
-                        }
-                    }
-                    "MERCHANT" -> {
-                        val m = extractTextField(
+                        amount = extractAmountField(
                             source = workingText,
-                            mode = matchedTemplate.merchantMode,
-                            fixedOrSingle = matchedTemplate.merchantValue,
-                            startMarker = matchedTemplate.merchantStart,
-                            endMarker = matchedTemplate.merchantEnd,
-                            fallback = fallbackMerchant
+                            mode = matchedTemplate.amountMode,
+                            fixedOrMarker = matchedTemplate.amountValue,
+                            startMarker = matchedTemplate.amountStart,
+                            endMarker = matchedTemplate.amountEnd
                         )
-                        if (m.isNotBlank()) merchant = m
                     }
-                    "FROM_ACC" -> {
+                    "FROM_ACCOUNT" -> {
                         fromAccount = extractTextField(
                             source = workingText,
                             mode = matchedTemplate.fromAccountMode,
@@ -214,7 +253,7 @@ object NotificationParser {
                             fallback = ""
                         )
                     }
-                    "TO_ACC" -> {
+                    "TO_ACCOUNT" -> {
                         toAccount = extractTextField(
                             source = workingText,
                             mode = matchedTemplate.toAccountMode,
@@ -224,48 +263,57 @@ object NotificationParser {
                             fallback = ""
                         )
                     }
+                    "MERCHANT" -> {
+                        merchant = extractTextField(
+                            source = workingText,
+                            mode = matchedTemplate.merchantMode,
+                            fixedOrSingle = matchedTemplate.merchantValue,
+                            startMarker = matchedTemplate.merchantStart,
+                            endMarker = matchedTemplate.merchantEnd,
+                            fallback = fallbackMerchant
+                        ).ifBlank { fallbackMerchant }
+                    }
                     "QUANTITY" -> {
-                        quantity = extractTextField(
+                        val q = extractTextField(
                             source = workingText,
                             mode = matchedTemplate.quantityMode,
                             fixedOrSingle = matchedTemplate.quantityValue,
                             startMarker = matchedTemplate.quantityStart,
                             endMarker = matchedTemplate.quantityEnd,
-                            fallback = if (subItems.isNotEmpty()) "세부 ${subItems.size}종 (${subItems.sumOf { it.qty }}개)" else ""
+                            fallback = ""
                         )
+                        if (q.isNotBlank()) {
+                            totalQuantity = q
+                        }
                     }
                 }
             }
 
-            if (extractedAmount <= 0L && subItems.isNotEmpty()) {
-                extractedAmount = subItems.sumOf { it.amount }
+            if (amount <= 0L && itemsArr.length() > 0) {
+                var sum = 0L
+                for (idx in 0 until itemsArr.length()) {
+                    sum += itemsArr.optJSONObject(idx)?.optLong("amount", 0L) ?: 0L
+                }
+                amount = sum
             }
 
-            val finalCategory = if (subItems.isNotEmpty() && resolvedCategory == "기타") {
-                LedgerStorage.summarizeCategories(subItems, resolvedCategory)
-            } else {
-                resolvedCategory
-            }
-
-            val itemSummaryText = if (subItems.isNotEmpty()) {
-                LedgerStorage.formatSubItemsSummary(subItems)
-            } else {
-                singleItemText
+            if (totalQuantity.isBlank() && itemsArr.length() > 0) {
+                totalQuantity = "${itemsArr.length()}개"
             }
 
             return ParsedEntry(
-                shouldSave = extractedAmount > 0L,
+                shouldSave = amount > 0L,
                 type = resolvedType,
-                category = finalCategory,
-                merchant = merchant.ifBlank { fallbackMerchant },
+                category = resolvedCategory,
+                merchant = merchant,
                 fromAccount = fromAccount,
-                toAccount = toAccount.ifBlank { merchant.ifBlank { fallbackMerchant } },
+                toAccount = toAccount,
                 balanceInfo = "",
-                itemSummary = itemSummaryText,
-                totalQuantity = quantity,
-                amount = extractedAmount,
+                itemSummary = itemSummary,
+                totalQuantity = totalQuantity,
+                amount = amount,
                 cleanRawText = cleanedText,
-                itemsJson = LedgerStorage.encodeSubItems(subItems)
+                itemsJson = itemsArr.toString()
             )
         }
 
@@ -278,7 +326,7 @@ object NotificationParser {
             category = resolvedCategory,
             merchant = fallbackMerchant,
             fromAccount = "",
-            toAccount = fallbackMerchant,
+            toAccount = "",
             balanceInfo = "",
             itemSummary = "",
             totalQuantity = "",
@@ -287,130 +335,85 @@ object NotificationParser {
         )
     }
 
-    private data class SubItemExtractResult(
-        val subItems: List<SubItemEntry>,
-        val singleSummary: String,
-        val remainingBody: String
+    private data class MultiItemResult(
+        val itemsArray: JSONArray,
+        val consumedFragments: List<String>
     )
 
-    private fun extractSubItemsAndStrip(
+    private fun extractMultiItems(
         source: String,
-        template: ParserTemplate,
+        blockEndMarker: String,
         defaultCategory: String
-    ): SubItemExtractResult {
-        val mode = template.itemMode.trim().uppercase(Locale.KOREA)
-        if (mode == "AUTO") {
-            return SubItemExtractResult(emptyList(), "", source)
+    ): MultiItemResult {
+        val itemsArr = JSONArray()
+        val fragments = mutableListOf<String>()
+        val lines = source.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        if (lines.isEmpty()) return MultiItemResult(itemsArr, fragments)
+
+        val blocks = mutableListOf<List<String>>()
+        val currentBlock = mutableListOf<String>()
+
+        for (line in lines) {
+            if (line == "결제 정보" || line == "상품 가격" || line.startsWith("할인금액") || line.startsWith("배송비")) {
+                if (currentBlock.isNotEmpty()) {
+                    blocks.add(currentBlock.toList())
+                    currentBlock.clear()
+                }
+                break
+            }
+            currentBlock.add(line)
+            if (blockEndMarker.isNotBlank() && line.contains(blockEndMarker, ignoreCase = true)) {
+                blocks.add(currentBlock.toList())
+                currentBlock.clear()
+            }
+        }
+        if (currentBlock.isNotEmpty()) {
+            blocks.add(currentBlock.toList())
         }
 
-        if (mode == "BLOCK_REPEAT") {
-            val lines = source.lines().map { it.trim() }.filter { it.isNotEmpty() }
-            val delimiter = template.subItemDelimiter.trim().ifEmpty { "판매자" }
-            val items = mutableListOf<SubItemEntry>()
-            val consumedLines = mutableSetOf<String>()
+        for (blk in blocks) {
+            val moneyLines = blk.filter { extractFirstNumber(it) > 0L && (it.contains("원") || it.matches(Regex("^[0-9,]+$"))) }
+            if (moneyLines.isEmpty()) continue
 
-            val block = mutableListOf<String>()
-            for (line in lines) {
-                block.add(line)
-                if (line.contains(delimiter, ignoreCase = true)) {
-                    val parsed = parseBlockToSubItem(block, defaultCategory)
-                    if (parsed != null) {
-                        items.add(parsed)
-                        consumedLines.addAll(block)
-                    }
-                    block.clear()
+            val amt = extractFirstNumber(moneyLines.last())
+            if (amt <= 0L) continue
+
+            val qtyLine = blk.firstOrNull { it.matches(Regex("^[0-9]{1,3}$")) }
+            val qty = qtyLine?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+
+            val nameCandidates = blk.filter { l ->
+                l != qtyLine &&
+                    !moneyLines.contains(l) &&
+                    !l.endsWith("(주)") &&
+                    !listOf("쿠팡가", "수량", "구매금액", "판매자").contains(l)
+            }
+            val itemName = nameCandidates.firstOrNull() ?: continue
+
+            itemsArr.put(
+                JSONObject().apply {
+                    put("name", itemName)
+                    put("qty", qty)
+                    put("amount", amt)
+                    put("category", defaultCategory)
                 }
-            }
-            if (block.isNotEmpty()) {
-                val parsed = parseBlockToSubItem(block, defaultCategory)
-                if (parsed != null) {
-                    items.add(parsed)
-                    consumedLines.addAll(block)
-                }
-            }
-
-            val remaining = if (consumedLines.isNotEmpty()) {
-                lines.filterNot { it in consumedLines }.joinToString("\n").trim().ifEmpty { source }
-            } else {
-                source
-            }
-
-            return SubItemExtractResult(
-                subItems = items,
-                singleSummary = LedgerStorage.formatSubItemsSummary(items),
-                remainingBody = remaining
             )
+            fragments.add(blk.joinToString("\n"))
+            fragments.add(itemName)
         }
 
-        val extracted = extractTextField(
-            source = source,
-            mode = mode,
-            fixedOrSingle = template.itemValue,
-            startMarker = template.itemStart,
-            endMarker = template.itemEnd,
-            fallback = ""
-        )
-        if (extracted.isBlank()) {
-            return SubItemExtractResult(emptyList(), "", source)
-        }
-
-        val subList = mutableListOf<SubItemEntry>()
-        val remLines = source.lines().filterNot { line ->
-            extracted.lines().any { exLine -> exLine.isNotBlank() && line.contains(exLine.trim()) }
-        }
-        val remaining = remLines.joinToString("\n").trim().ifEmpty {
-            source.replace(extracted, "").trim().ifEmpty { source }
-        }
-
-        if (mode != "FIXED") {
-            val amt = extractFirstNumber(extracted)
-            if (amt > 0L) {
-                subList.add(SubItemEntry(name = extracted, qty = 1, amount = amt, category = defaultCategory))
-            }
-        }
-
-        return SubItemExtractResult(
-            subItems = subList,
-            singleSummary = extracted,
-            remainingBody = remaining
-        )
+        return MultiItemResult(itemsArr, fragments)
     }
 
-    private fun parseBlockToSubItem(block: List<String>, defaultCategory: String): SubItemEntry? {
-        val noiseKeywords = setOf("쿠팡가", "수량", "구매금액", "판매자", "결제 정보", "상품 가격", "할인금액", "배송비")
-        val amountRegex = Regex("([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)\\s*원")
-
-        val amounts = mutableListOf<Long>()
-        val candidateNames = mutableListOf<String>()
-        var qty = 1
-
-        for (line in block) {
-            if (noiseKeywords.any { line.equals(it, ignoreCase = true) }) continue
-            val m = amountRegex.find(line)
-            if (m != null) {
-                val v = m.groupValues[1].replace(",", "").toLongOrNull() ?: 0L
-                if (v > 0L) amounts.add(v)
-                continue
-            }
-            if (line.matches(Regex("^[0-9]{1,2}$"))) {
-                qty = line.toIntOrNull()?.coerceIn(1, 99) ?: 1
-                continue
-            }
-            if (line.length >= 2) {
-                candidateNames.add(line)
+    private fun removeFragments(source: String, fragments: List<String>): String {
+        var result = source
+        for (frag in fragments) {
+            if (frag.isNotBlank()) {
+                result = result.replace(frag, " ")
             }
         }
-
-        val name = candidateNames.firstOrNull() ?: return null
-        val itemAmt = amounts.lastOrNull() ?: amounts.firstOrNull() ?: return null
-        if (itemAmt <= 0L) return null
-
-        return SubItemEntry(
-            name = name,
-            qty = qty,
-            amount = itemAmt,
-            category = defaultCategory
-        )
+        return result.replace(Regex("[ \\t]+"), " ")
+            .replace(Regex("\\n\\s*\\n+"), "\n")
+            .trim()
     }
 
     private fun findMatchingClassifyRule(
@@ -522,13 +525,11 @@ object NotificationParser {
         mode: String,
         fixedOrMarker: String,
         startMarker: String,
-        endMarker: String,
-        fallbackSubItems: List<SubItemEntry> = emptyList()
+        endMarker: String
     ): Long {
         val cleanMode = mode.trim().uppercase(Locale.KOREA)
         return when (cleanMode) {
             "FIXED" -> parseDigitsToLong(fixedOrMarker)
-            "SUM_ITEMS" -> fallbackSubItems.sumOf { it.amount }
             "LAST" -> extractLastNumber(source)
             "AFTER" -> {
                 val anchor = startMarker.trim().ifEmpty { fixedOrMarker.trim() }
