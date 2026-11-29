@@ -52,6 +52,13 @@ data class AccountFlowSummary(
     val matchedRecords: List<JSONObject>
 )
 
+data class SubItemEntry(
+    val name: String,
+    val qty: Int,
+    val amount: Long,
+    val category: String
+)
+
 data class ParserTemplate(
     val id: String,
     val name: String,
@@ -59,6 +66,9 @@ data class ParserTemplate(
     val excludeWords: String = "",
     val actionType: String = "exp", // "exp", "inc", "trn", "delete"
     val category: String = "기타",
+    val extractionOrder: String = "ITEMS,AMOUNT,MERCHANT,FROM_ACC,TO_ACC,QUANTITY",
+    val excludeExtractedItemsFromBody: Boolean = true,
+    val subItemDelimiter: String = "판매자",
     val merchantMode: String = "AUTO", // "AUTO", "FIXED", "AFTER", "BEFORE", "BETWEEN"
     val merchantValue: String = "",
     val merchantStart: String = "",
@@ -71,11 +81,11 @@ data class ParserTemplate(
     val toAccountValue: String = "",
     val toAccountStart: String = "",
     val toAccountEnd: String = "",
-    val itemMode: String = "AUTO",
+    val itemMode: String = "AUTO", // "AUTO", "FIXED", "AFTER", "BEFORE", "BETWEEN", "BLOCK_REPEAT"
     val itemValue: String = "",
     val itemStart: String = "",
     val itemEnd: String = "",
-    val amountMode: String = "FIRST", // "FIRST", "LAST", "FIXED", "AFTER", "BEFORE", "BETWEEN"
+    val amountMode: String = "FIRST", // "FIRST", "LAST", "SUM_ITEMS", "FIXED", "AFTER", "BEFORE", "BETWEEN"
     val amountValue: String = "",
     val amountStart: String = "",
     val amountEnd: String = "",
@@ -118,6 +128,95 @@ object LedgerStorage {
 
     fun setFontScale(context: Context, scale: Float) {
         prefs(context).edit().putFloat(KEY_FONT_SCALE, scale).apply()
+    }
+
+    // --- 세부 품목 헬퍼 ---
+
+    fun parseSubItems(itemsJsonStr: String?, fallbackCategory: String = "기타"): List<SubItemEntry> {
+        if (itemsJsonStr.isNullOrBlank() || itemsJsonStr == "[]") return emptyList()
+        return try {
+            val arr = JSONArray(itemsJsonStr)
+            val result = mutableListOf<SubItemEntry>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val name = obj.optString("name", "").trim()
+                if (name.isEmpty()) continue
+                val qty = obj.optInt("qty", 1).coerceAtLeast(1)
+                val amt = obj.optLong("amount", 0L)
+                val cat = obj.optString("category", fallbackCategory).ifBlank { fallbackCategory }
+                result.add(SubItemEntry(name = name, qty = qty, amount = amt, category = cat))
+            }
+            result
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun encodeSubItems(items: List<SubItemEntry>): String {
+        val arr = JSONArray()
+        for (it in items) {
+            arr.put(
+                JSONObject().apply {
+                    put("name", it.name.trim())
+                    put("qty", it.qty.coerceAtLeast(1))
+                    put("amount", it.amount)
+                    put("category", it.category.ifBlank { "기타" })
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    fun formatSubItemsSummary(items: List<SubItemEntry>): String {
+        if (items.isEmpty()) return ""
+        val nf = NumberFormat.getNumberInstance(Locale.KOREA)
+        return items.joinToString("\n") {
+            "• [${it.category}]${it.name} (${it.qty}개) : ${nf.format(it.amount)}원"
+        }
+    }
+
+    fun summarizeCategories(items: List<SubItemEntry>, recordCategory: String): String {
+        if (items.isEmpty()) return recordCategory.ifBlank { "기타" }
+        val distinctCats = items.map { it.category.ifBlank { recordCategory.ifBlank { "기타" } } }.distinct()
+        return when {
+            distinctCats.size == 1 -> distinctCats.first()
+            distinctCats.size == 2 -> "${distinctCats[0]}/${distinctCats[1]}"
+            else -> "${distinctCats.first()} 외 ${distinctCats.size - 1}"
+        }
+    }
+
+    fun saveSubItemsToRecord(
+        context: Context,
+        recordId: String,
+        subItems: List<SubItemEntry>,
+        syncTotalAmount: Boolean = true,
+        syncCategorySummary: Boolean = true
+    ) {
+        val current = getRecords(context)
+        val encoded = encodeSubItems(subItems)
+        val summaryText = formatSubItemsSummary(subItems)
+        val totalQtyStr = if (subItems.isNotEmpty()) "세부 ${subItems.size}종 (${subItems.sumOf { it.qty }}개)" else ""
+        val sumAmt = subItems.sumOf { it.amount }
+
+        for (i in 0 until current.length()) {
+            val obj = current.getJSONObject(i)
+            if (obj.optString("id", "") == recordId) {
+                val baseCat = obj.optString("category", "기타")
+                obj.put("itemsJson", encoded)
+                if (summaryText.isNotEmpty()) {
+                    obj.put("item", summaryText)
+                    obj.put("quantity", totalQtyStr)
+                }
+                if (syncTotalAmount && subItems.isNotEmpty() && sumAmt > 0L) {
+                    obj.put("amount", sumAmt)
+                }
+                if (syncCategorySummary && subItems.isNotEmpty()) {
+                    obj.put("category", summarizeCategories(subItems, baseCat))
+                }
+                break
+            }
+        }
+        saveRecords(context, current)
     }
 
     // --- 미분류 / 보류 알림 저장소 ---
@@ -263,6 +362,12 @@ object LedgerStorage {
                         excludeWords = obj.optString("excludeWords", ""),
                         actionType = obj.optString("actionType", "exp"),
                         category = obj.optString("category", "기타"),
+                        extractionOrder = obj.optString(
+                            "extractionOrder",
+                            "ITEMS,AMOUNT,MERCHANT,FROM_ACC,TO_ACC,QUANTITY"
+                        ),
+                        excludeExtractedItemsFromBody = obj.optBoolean("excludeExtractedItemsFromBody", true),
+                        subItemDelimiter = obj.optString("subItemDelimiter", "판매자"),
                         merchantMode = obj.optString("merchantMode", "AUTO"),
                         merchantValue = obj.optString("merchantValue", ""),
                         merchantStart = obj.optString("merchantStart", ""),
@@ -307,6 +412,9 @@ object LedgerStorage {
                     put("excludeWords", t.excludeWords)
                     put("actionType", t.actionType)
                     put("category", t.category)
+                    put("extractionOrder", t.extractionOrder)
+                    put("excludeExtractedItemsFromBody", t.excludeExtractedItemsFromBody)
+                    put("subItemDelimiter", t.subItemDelimiter)
                     put("merchantMode", t.merchantMode)
                     put("merchantValue", t.merchantValue)
                     put("merchantStart", t.merchantStart)
@@ -492,14 +600,14 @@ object LedgerStorage {
             val merchant = obj.optString("merchant", obj.optString("desc", ""))
             val raw = obj.optString("raw", "")
 
-            val isFromMatch = matchesAccount(account, "$fromAcc $raw") ||
+            val isFromMatch = matchesAccount(account, "$fromAcc$raw") ||
                 (type == "trn" && merchant.substringBefore("→", "").let { matchesAccount(account, it) })
-            val isToMatch = matchesAccount(account, "$toAcc $raw") ||
+            val isToMatch = matchesAccount(account, "$toAcc$raw") ||
                 (type == "trn" && merchant.substringAfter("→", "").let { matchesAccount(account, it) })
 
             when (type) {
                 "inc" -> {
-                    if (isToMatch || matchesAccount(account, "$merchant $fromAcc $toAcc $raw")) {
+                    if (isToMatch || matchesAccount(account, "$merchant$fromAcc $toAcc$raw")) {
                         balance += amount
                         inflow += amount
                         matched.add(obj)
@@ -519,7 +627,7 @@ object LedgerStorage {
                     }
                 }
                 else -> {
-                    if (isFromMatch || matchesAccount(account, "$merchant $fromAcc $toAcc $raw")) {
+                    if (isFromMatch || matchesAccount(account, "$merchant$fromAcc $toAcc$raw")) {
                         balance -= amount
                         outflow += amount
                         matched.add(obj)
@@ -655,496 +763,4 @@ object LedgerStorage {
             put("amount", amount)
             put("date", dateStr)
             put("timestamp", ts)
-            put("raw", raw)
-            put("itemsJson", itemsJson)
-            put("imagePath", imagePath)
-            put("auto", auto)
-        }
-        val updated = JSONArray().apply {
-            put(obj)
-            for (i in 0 until current.length()) {
-                put(current.getJSONObject(i))
-            }
-        }
-        saveRecords(context, updated)
-    }
-
-    fun updateRecord(
-        context: Context,
-        id: String,
-        type: String,
-        category: String,
-        merchant: String,
-        fromAccount: String,
-        toAccount: String,
-        item: String,
-        quantity: String,
-        amount: Long,
-        raw: String,
-        imagePath: String,
-        dateStr: String,
-        timestamp: Long
-    ) {
-        val current = getRecords(context)
-        for (i in 0 until current.length()) {
-            val obj = current.getJSONObject(i)
-            if (obj.optString("id", "") == id) {
-                obj.put("type", type)
-                obj.put("category", category)
-                obj.put("merchant", merchant)
-                obj.put("desc", merchant)
-                obj.put("fromAccount", fromAccount)
-                obj.put("toAccount", toAccount)
-                obj.put("item", item)
-                obj.put("quantity", quantity)
-                obj.put("amount", amount)
-                obj.put("raw", raw)
-                obj.put("imagePath", imagePath)
-                obj.put("date", dateStr)
-                obj.put("timestamp", timestamp)
-                break
-            }
-        }
-        saveRecords(context, current)
-    }
-
-    fun deleteRecordById(context: Context, id: String) {
-        val current = getRecords(context)
-        val updated = JSONArray()
-        for (i in 0 until current.length()) {
-            val obj = current.getJSONObject(i)
-            if (obj.optString("id", "") != id) {
-                updated.put(obj)
-            }
-        }
-        saveRecords(context, updated)
-    }
-
-    fun splitRecordIntoItems(context: Context, recordObj: JSONObject, itemsArr: JSONArray) {
-        val origId = recordObj.optString("id", "")
-        val type = recordObj.optString("type", "exp")
-        val category = recordObj.optString("category", "기타")
-        val merchant = recordObj.optString("merchant", recordObj.optString("desc", ""))
-        val fromAccount = recordObj.optString("fromAccount", "")
-        val toAccount = recordObj.optString("toAccount", "")
-        val dateStr = recordObj.optString("date", "")
-        val ts = recordObj.optLong("timestamp", System.currentTimeMillis())
-        val nf = NumberFormat.getNumberInstance(Locale.KOREA)
-
-        val current = getRecords(context)
-        val updated = JSONArray()
-
-        for (i in 0 until itemsArr.length()) {
-            val itObj = itemsArr.optJSONObject(i) ?: continue
-            val name = itObj.optString("name", "품목 ${i + 1}")
-            val qty = itObj.optInt("qty", 1).coerceAtLeast(1)
-            val amt = itObj.optLong("amount", 0L)
-            if (amt <= 0L) continue
-            updated.put(
-                JSONObject().apply {
-                    put("id", "${ts}_${i}_${(100..999).random()}")
-                    put("type", type)
-                    put("category", category)
-                    put("merchant", "$merchant ($name)")
-                    put("desc", "$merchant ($name)")
-                    put("fromAccount", fromAccount)
-                    put("toAccount", toAccount)
-                    put("balanceInfo", "")
-                    put("item", "• $name (${qty}개) : ${nf.format(amt)}원")
-                    put("quantity", "${qty}개")
-                    put("amount", amt)
-                    put("date", dateStr)
-                    put("timestamp", ts)
-                    put("raw", "")
-                    put("itemsJson", "[]")
-                    put("imagePath", "")
-                    put("auto", false)
-                }
-            )
-        }
-
-        for (i in 0 until current.length()) {
-            val obj = current.getJSONObject(i)
-            if (obj.optString("id", "") != origId) {
-                updated.put(obj)
-            }
-        }
-        saveRecords(context, updated)
-    }
-
-    // --- 고정 지출 ---
-
-    fun getFixedExpenses(context: Context): List<FixedExpenseItem> {
-        val raw = prefs(context).getString(KEY_FIXED_EXPENSES, "[]") ?: "[]"
-        return try {
-            val arr = JSONArray(raw)
-            val list = mutableListOf<FixedExpenseItem>()
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val startD = if (obj.has("startDay")) obj.optInt("startDay", 1) else obj.optInt("dayOfMonth", 1)
-                val endD = if (obj.has("endDay")) obj.optInt("endDay", startD) else startD
-                list.add(
-                    FixedExpenseItem(
-                        id = obj.optString("id", ""),
-                        title = obj.optString("title", ""),
-                        startDay = startD,
-                        endDay = endD,
-                        amount = obj.optLong("amount", 0L),
-                        keyword = obj.optString("keyword", "")
-                    )
-                )
-            }
-            list
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
-
-    private fun saveFixedExpenses(context: Context, list: List<FixedExpenseItem>) {
-        val arr = JSONArray()
-        for (item in list) {
-            arr.put(
-                JSONObject().apply {
-                    put("id", item.id)
-                    put("title", item.title)
-                    put("startDay", item.startDay)
-                    put("endDay", item.endDay)
-                    put("dayOfMonth", item.startDay)
-                    put("amount", item.amount)
-                    put("keyword", item.keyword)
-                }
-            )
-        }
-        prefs(context).edit().putString(KEY_FIXED_EXPENSES, arr.toString()).apply()
-    }
-
-    fun addFixedExpense(
-        context: Context,
-        title: String,
-        startDay: Int,
-        endDay: Int,
-        amount: Long,
-        keyword: String
-    ) {
-        val current = getFixedExpenses(context).toMutableList()
-        current.add(
-            FixedExpenseItem(
-                id = "${System.currentTimeMillis()}_${(100..999).random()}",
-                title = title,
-                startDay = startDay,
-                endDay = endDay,
-                amount = amount,
-                keyword = keyword
-            )
-        )
-        saveFixedExpenses(context, current)
-    }
-
-    fun updateFixedExpense(
-        context: Context,
-        id: String,
-        title: String,
-        startDay: Int,
-        endDay: Int,
-        amount: Long,
-        keyword: String
-    ) {
-        val current = getFixedExpenses(context).map { fe ->
-            if (fe.id == id) {
-                fe.copy(
-                    title = title,
-                    startDay = startDay,
-                    endDay = endDay,
-                    amount = amount,
-                    keyword = keyword
-                )
-            } else {
-                fe
-            }
-        }
-        saveFixedExpenses(context, current)
-    }
-
-    fun removeFixedExpense(context: Context, id: String) {
-        val updated = getFixedExpenses(context).filterNot { it.id == id }
-        saveFixedExpenses(context, updated)
-    }
-
-    // --- 단어 자동 분류 · 통과 · 무시 규칙 (AutoRule) ---
-
-    fun getAutoRules(context: Context): List<AutoRule> {
-        val raw = prefs(context).getString(KEY_AUTO_RULES, "[]") ?: "[]"
-        return try {
-            val arr = JSONArray(raw)
-            val list = mutableListOf<AutoRule>()
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                list.add(
-                    AutoRule(
-                        id = obj.optString("id", ""),
-                        keyword = obj.optString("keyword", ""),
-                        ignoreKeywords = obj.optString("ignoreKeywords", ""),
-                        action = obj.optString("action", "category"),
-                        category = obj.optString("category", "기타")
-                    )
-                )
-            }
-            list
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
-
-    private fun saveAutoRules(context: Context, list: List<AutoRule>) {
-        val arr = JSONArray()
-        for (rule in list) {
-            arr.put(
-                JSONObject().apply {
-                    put("id", rule.id)
-                    put("keyword", rule.keyword)
-                    put("ignoreKeywords", rule.ignoreKeywords)
-                    put("action", rule.action)
-                    put("category", rule.category)
-                }
-            )
-        }
-        prefs(context).edit().putString(KEY_AUTO_RULES, arr.toString()).apply()
-    }
-
-    fun ensureDefaultRules(context: Context) {
-        val current = getAutoRules(context)
-        if (current.isNotEmpty()) return
-        saveAutoRules(
-            context,
-            listOf(
-                AutoRule("default_ad", "", "광고, 쿠폰, 이벤트, 포인트 적립", "ignore", "기타"),
-                AutoRule("default_pass_pay", "승인, 결제, 입금, 출금, 이체, USD, ₩", "광고, 쿠폰, 무료체험", "pass", "기타"),
-                AutoRule("default_me", "이정현", "", "transfer", "이체/계좌이동")
-            )
-        )
-    }
-
-    fun addAutoRule(
-        context: Context,
-        keyword: String,
-        ignoreKeywords: String,
-        action: String,
-        category: String
-    ) {
-        val cleanKw = keyword.trim()
-        val cleanIgnore = ignoreKeywords.trim()
-        if (cleanKw.isEmpty() && cleanIgnore.isEmpty()) return
-
-        val current = getAutoRules(context).toMutableList()
-        current.add(
-            AutoRule(
-                id = "${System.currentTimeMillis()}_${(100..999).random()}",
-                keyword = cleanKw,
-                ignoreKeywords = cleanIgnore,
-                action = action,
-                category = category
-            )
-        )
-        saveAutoRules(context, current)
-    }
-
-    fun updateAutoRule(
-        context: Context,
-        id: String,
-        keyword: String,
-        ignoreKeywords: String,
-        action: String,
-        category: String
-    ) {
-        val cleanKw = keyword.trim()
-        val cleanIgnore = ignoreKeywords.trim()
-        if (cleanKw.isEmpty() && cleanIgnore.isEmpty()) return
-
-        val updated = getAutoRules(context).map { r ->
-            if (r.id == id) {
-                r.copy(
-                    keyword = cleanKw,
-                    ignoreKeywords = cleanIgnore,
-                    action = action,
-                    category = category
-                )
-            } else {
-                r
-            }
-        }
-        saveAutoRules(context, updated)
-    }
-
-    fun removeAutoRule(context: Context, id: String) {
-        val updated = getAutoRules(context).filterNot { it.id == id }
-        saveAutoRules(context, updated)
-    }
-
-    fun applyAutoRulesToExistingRecords(context: Context): Int {
-        val rules = getAutoRules(context)
-        if (rules.isEmpty()) return 0
-        val current = getRecords(context)
-        val updated = JSONArray()
-        var changedCount = 0
-
-        for (i in 0 until current.length()) {
-            val obj = current.getJSONObject(i)
-            val hay = "${obj.optString("merchant", "")} ${obj.optString("fromAccount", "")} ${obj.optString("toAccount", "")} ${obj.optString("item", "")} ${obj.optString("raw", "")}"
-                .lowercase(Locale.KOREA)
-
-            // 1. 무시/삭제 단어 먼저 확인
-            val shouldDeleteOrIgnore = rules.any { r ->
-                val ignTokens = r.ignoreKeywords.split(",", "\n", "|")
-                    .map { it.trim().lowercase(Locale.KOREA) }
-                    .filter { it.isNotEmpty() }
-                val hasIgnoreToken = ignTokens.any { hay.contains(it) }
-
-                val delTokens = if (r.action == "delete" || r.action == "ignore") {
-                    r.keyword.split(",", "\n", "|")
-                        .map { it.trim().lowercase(Locale.KOREA) }
-                        .filter { it.isNotEmpty() }
-                } else {
-                    emptyList()
-                }
-                val hasDelToken = delTokens.any { hay.contains(it) }
-
-                hasIgnoreToken || hasDelToken
-            }
-
-            if (shouldDeleteOrIgnore) {
-                changedCount++
-                continue
-            }
-
-            // 2. 이체 / 카테고리 규칙 확인
-            var matchedRule: AutoRule? = null
-            for (r in rules) {
-                if (r.action != "transfer" && r.action != "category") continue
-                val kwTokens = r.keyword.split(",", "\n", "|")
-                    .map { it.trim().lowercase(Locale.KOREA) }
-                    .filter { it.isNotEmpty() }
-                if (kwTokens.any { hay.contains(it) }) {
-                    matchedRule = r
-                    break
-                }
-            }
-
-            if (matchedRule == null) {
-                updated.put(obj)
-                continue
-            }
-
-            when (matchedRule.action) {
-                "transfer" -> {
-                    if (obj.optString("type", "") != "trn" || obj.optString("category", "") != "이체/계좌이동") {
-                        obj.put("type", "trn")
-                        obj.put("category", "이체/계좌이동")
-                        changedCount++
-                    }
-                    updated.put(obj)
-                }
-                "category" -> {
-                    if (obj.optString("category", "") != matchedRule.category) {
-                        obj.put("category", matchedRule.category)
-                        changedCount++
-                    }
-                    updated.put(obj)
-                }
-                else -> updated.put(obj)
-            }
-        }
-
-        if (changedCount > 0) {
-            saveRecords(context, updated)
-        }
-        return changedCount
-    }
-
-    // --- 검색 기록 / 이미지 / 이메일 설정 ---
-
-    fun getSearchHistory(context: Context): List<String> {
-        val raw = prefs(context).getString(KEY_SEARCH_HISTORY, "[]") ?: "[]"
-        return try {
-            val arr = JSONArray(raw)
-            (0 until arr.length()).mapNotNull { arr.optString(it, null) }.filter { it.isNotBlank() }
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
-
-    fun addSearchHistory(context: Context, query: String) {
-        val clean = query.trim()
-        if (clean.isEmpty()) return
-        val next = mutableListOf(clean)
-        getSearchHistory(context).filterNot { it == clean }.take(7).forEach { next.add(it) }
-        prefs(context).edit().putString(KEY_SEARCH_HISTORY, JSONArray(next).toString()).apply()
-    }
-
-    fun clearSearchHistory(context: Context) {
-        prefs(context).edit().putString(KEY_SEARCH_HISTORY, "[]").apply()
-    }
-
-    fun saveBitmapToFile(context: Context, bitmap: Bitmap): String {
-        return try {
-            val dir = File(context.filesDir, "receipt_images").apply { mkdirs() }
-            val file = File(dir, "img_${System.currentTimeMillis()}.jpg")
-            FileOutputStream(file).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
-            }
-            file.absolutePath
-        } catch (_: Exception) {
-            ""
-        }
-    }
-
-    fun ensureDefaultEmailPeriod(context: Context) {
-        val p = prefs(context)
-        if (!p.contains(KEY_EMAIL_PERIOD_START) || !p.contains(KEY_EMAIL_PERIOD_END)) {
-            val now = System.currentTimeMillis()
-            val weekAgo = now - 7L * 24L * 3600L * 1000L
-            p.edit()
-                .putLong(KEY_EMAIL_PERIOD_START, weekAgo)
-                .putLong(KEY_EMAIL_PERIOD_END, now)
-                .apply()
-        }
-    }
-
-    fun getEmailProvider(context: Context): String =
-        prefs(context).getString(KEY_EMAIL_PROVIDER, "gmail") ?: "gmail"
-
-    fun getEmailAddress(context: Context): String =
-        prefs(context).getString(KEY_EMAIL_ADDR, "") ?: ""
-
-    fun getEmailPassword(context: Context): String =
-        prefs(context).getString(KEY_EMAIL_PASS, "") ?: ""
-
-    fun saveEmailConfig(context: Context, provider: String, address: String, password: String) {
-        prefs(context).edit()
-            .putString(KEY_EMAIL_PROVIDER, provider)
-            .putString(KEY_EMAIL_ADDR, address)
-            .putString(KEY_EMAIL_PASS, password)
-            .apply()
-    }
-
-    fun getEmailPeriodStart(context: Context): Long {
-        ensureDefaultEmailPeriod(context)
-        return prefs(context).getLong(KEY_EMAIL_PERIOD_START, System.currentTimeMillis() - 7L * 86_400_000L)
-    }
-
-    fun getEmailPeriodEnd(context: Context): Long {
-        ensureDefaultEmailPeriod(context)
-        return prefs(context).getLong(KEY_EMAIL_PERIOD_END, System.currentTimeMillis())
-    }
-
-    fun saveEmailPeriod(context: Context, startMs: Long, endMs: Long) {
-        prefs(context).edit()
-            .putLong(KEY_EMAIL_PERIOD_START, startMs)
-            .putLong(KEY_EMAIL_PERIOD_END, endMs)
-            .apply()
-    }
-
-    fun getEmailPeriodLabel(context: Context): String {
-        val fmt = SimpleDateFormat("yyyy.MM.dd", Locale.KOREA)
-        return "${fmt.format(Date(getEmailPeriodStart(context)))} ~ ${fmt.format(Date(getEmailPeriodEnd(context)))}"
-    }
-}
+            put("raw
