@@ -3196,6 +3196,39 @@ class MainActivity : Activity() {
         return parsed.joinToString(",")
     }
 
+    private fun mergeExcludeWordsWithRange(baseWords: String, rangeStart: String, rangeEnd: String): String {
+        val s = rangeStart.trim()
+        val e = rangeEnd.trim()
+        val parts = baseWords.split(",", "\n", "|")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .filterNot { it.contains("~") }
+            .toMutableList()
+
+        if (s.isNotEmpty() || e.isNotEmpty()) {
+            parts.add("$s~$e")
+        }
+        return parts.joinToString(", ")
+    }
+
+    private fun extractRangeFromExcludeWords(rawExclude: String): Pair<String, String> {
+        val rangeToken = rawExclude.split(",", "\n", "|")
+            .map { it.trim() }
+            .firstOrNull { it.contains("~") }
+            ?: return "" to ""
+        val idx = rangeToken.indexOf('~')
+        if (idx < 0) return "" to ""
+        return rangeToken.substring(0, idx).trim() to rangeToken.substring(idx + 1).trim()
+    }
+
+    private fun formatExcludeWordsWithoutRange(rawExclude: String): String {
+        return rawExclude.split(",", "\n", "|")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .filterNot { it.contains("~") }
+            .joinToString(", ")
+    }
+
     private fun showParserTemplateDialog(existing: ParserTemplate?) {
         val isDark = LedgerStorage.isDarkMode(this)
         val labelColor = if (isDark) Color.parseColor("#F5F5F7") else Color.parseColor("#111827")
@@ -3289,18 +3322,55 @@ class MainActivity : Activity() {
             }
         }
 
+        val (initExStart, initExEnd) = extractRangeFromExcludeWords(existing?.excludeWords.orEmpty())
+        val initExWords = formatExcludeWordsWithoutRange(existing?.excludeWords.orEmpty())
+
         val basicCard = makeSectionCard()
         addSectionTitle(basicCard, "1. 기본 조건 및 분류")
         val nameEdit = addTextEdit(basicCard, "규칙 이름", existing?.name ?: "", "예: 쿠팡 다품목 주문")
         val includeEdit = addTextEdit(basicCard, "포함 단어 (쉼표 구분)", existing?.includeWords ?: "", "예: 쿠팡, 구매금액, 판매자")
-        val excludeEdit = addTextEdit(basicCard, "제외 단어 (해당 줄 제외)", existing?.excludeWords ?: "", "예: 할인금액, 배송비")
+        val excludeEdit = addTextEdit(basicCard, "제외 단어 (해당 줄 제외)", initExWords, "예: 할인금액, 배송비")
+
+        basicCard.addView(TextView(this).apply {
+            text = "제외 범위 (시작 글자 ~ 끝 글자 구간 통째로 지우기)"
+            textSize = sp(11.5f)
+            setTextColor(secColor)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, dp(6), 0, dp(2))
+        })
+
+        val excludeRangeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val exStartEdit = EditText(this).apply {
+            setText(initExStart)
+            hint = "제외 시작 글자"
+            textSize = sp(13f)
+            styleDialogEditText(this, isDark)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(4)
+            }
+        }
+        val exEndEdit = EditText(this).apply {
+            setText(initExEnd)
+            hint = "제외 끝 글자"
+            textSize = sp(13f)
+            styleDialogEditText(this, isDark)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = dp(4)
+            }
+        }
+        excludeRangeRow.addView(exStartEdit)
+        excludeRangeRow.addView(exEndEdit)
+        basicCard.addView(excludeRangeRow)
 
         basicCard.addView(TextView(this).apply {
             text = "종류 및 카테고리"
             textSize = sp(11.5f)
             setTextColor(secColor)
             setTypeface(null, Typeface.BOLD)
-            setPadding(0, dp(6), 0, dp(3))
+            setPadding(0, dp(8), 0, dp(3))
         })
 
         val actionKeys = listOf("exp", "inc", "trn", "delete")
@@ -3581,11 +3651,16 @@ class MainActivity : Activity() {
             val actionCode = actionKeys.getOrElse(actionSpinner.selectedItemPosition) { "exp" }
             val selectedCat = catSpinner.selectedItem.toString()
             val mappedOrder = koreanOrderToCodes(orderEdit.text.toString().trim())
+            val combinedExWords = mergeExcludeWordsWithRange(
+                baseWords = excludeEdit.text.toString().trim(),
+                rangeStart = exStartEdit.text.toString().trim(),
+                rangeEnd = exEndEdit.text.toString().trim()
+            )
             return ParserTemplate(
                 id = existing?.id ?: "",
                 name = nameEdit.text.toString().trim().ifEmpty { "미리보기 규칙" },
                 includeWords = includeEdit.text.toString().trim(),
-                excludeWords = excludeEdit.text.toString().trim(),
+                excludeWords = combinedExWords,
                 actionType = actionCode,
                 category = selectedCat,
                 multiItemEnabled = true,
