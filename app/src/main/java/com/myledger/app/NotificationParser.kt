@@ -287,7 +287,7 @@ object NotificationParser {
                             val iAmt = itObj.optLong("amount", 0L)
                             val iCat = itObj.optString("category", resolvedCategory)
                             qtySum += iQty
-                            lines.add("• [$iCat]$iName (${iQty}개) : ${nf.format(iAmt)}원")
+                            lines.add("• [$iCat] $iName (${iQty}개) : ${nf.format(iAmt)}원")
                         }
                         itemSummary = lines.joinToString("\n")
                         if (totalQuantity.isBlank() && qtySum > 0) {
@@ -438,8 +438,8 @@ object NotificationParser {
             }
 
             val hasMoney = extractFirstNumber(line) > 0L &&
-                (line.contains("원") || Regex("""^[+-]?[0-9]{1,3}(?:,[0-9]{3})+$""").matches(line))
-            val isPureNumber = Regex("""^[+-]?[0-9]+(?:\.[0-9]+)?$""").matches(line)
+                (line.contains("원") || Regex("^[+-]?[0-9]{1,3}(?:,[0-9]{3})+$").matches(line))
+            val isPureNumber = Regex("^[+-]?[0-9]+(?:\\.[0-9]+)?$").matches(line)
             val isMarker = blockEndMarker.isNotBlank() && line.contains(blockEndMarker, ignoreCase = true)
 
             if (hasMoney) {
@@ -484,15 +484,15 @@ object NotificationParser {
 
     private fun stripAmountStrings(text: String): String {
         val noCurrencyAmt = text.replace(
-            Regex("""(?:₩|\$|USD|JPY|EUR|GBP)?\s*[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?\s*(?:원|KRW|USD|JPY|EUR|GBP)|[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]+)?\s*원"""),
+            Regex("(?:₩|\\$|USD|JPY|EUR|GBP)?\\s*[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\\.[0-9]+)?\\s*(?:원|KRW|USD|JPY|EUR|GBP)|[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\\.[0-9]+)?\\s*원"),
             ""
         )
-        val noPlainAmt = noCurrencyAmt.replace(Regex("""[+-]?[0-9]{1,3}(?:,[0-9]{3})+"""), "")
+        val noPlainAmt = noCurrencyAmt.replace(Regex("[+-]?[0-9]{1,3}(?:,[0-9]{3})+"), "")
         return noPlainAmt
             .lineSequence()
-            .map { it.replace(Regex("""[ \t]+"""), " ").trim() }
+            .map { it.replace(Regex("[ \\t]+"), " ").trim() }
             .filter { it.isNotEmpty() }
-            .filterNot { it.matches(Regex("""^[+-]?[0-9]+(?:\.[0-9]+)?\s*원?$""")) }
+            .filterNot { it.matches(Regex("^[+-]?[0-9]+(?:\\.[0-9]+)?\\s*원?$")) }
             .joinToString("\n")
             .trim()
     }
@@ -559,7 +559,7 @@ object NotificationParser {
             if (eIdx < 0) return source
             val cutEnd = (eIdx + e.length).coerceAtMost(source.length)
             return (source.substring(0, sIdx) + "\n" + source.substring(cutEnd))
-                .replace(Regex("""\n\s*\n+"""), "\n")
+                .replace(Regex("\\n\\s*\\n+"), "\n")
                 .trim()
         }
 
@@ -654,4 +654,125 @@ object NotificationParser {
             else -> fallback
         }
 
-        if (raw
+        if (rawExtracted.isBlank()) return fallback
+        return if (stripAmountsIfRange) {
+            val stripped = stripAmountStrings(rawExtracted)
+            stripped.ifEmpty { fallback }
+        } else {
+            rawExtracted
+        }
+    }
+
+    private fun extractAmountField(
+        source: String,
+        mode: String,
+        fixedOrMarker: String,
+        startMarker: String,
+        endMarker: String,
+        fullSourceFallback: String
+    ): Long {
+        val cleanMode = mode.trim().uppercase(Locale.KOREA)
+        return when (cleanMode) {
+            "FIXED" -> parseDigitsToLong(fixedOrMarker)
+            "LAST" -> extractLastNumber(source).let { if (it > 0L) it else extractLastNumber(fullSourceFallback) }
+            "AFTER" -> {
+                val anchor = startMarker.trim().ifEmpty { fixedOrMarker.trim() }
+                val sliced = if (anchor.isNotEmpty()) {
+                    sliceAfterRaw(source, anchor).ifEmpty { sliceAfterRaw(fullSourceFallback, anchor) }
+                } else {
+                    source
+                }
+                extractFirstNumber(sliced.ifEmpty { source })
+            }
+            "BEFORE" -> {
+                val anchor = endMarker.trim().ifEmpty { fixedOrMarker.trim() }
+                val sliced = if (anchor.isNotEmpty()) {
+                    sliceBeforeRaw(source, anchor).ifEmpty { sliceBeforeRaw(fullSourceFallback, anchor) }
+                } else {
+                    source
+                }
+                extractLastNumber(sliced.ifEmpty { source })
+            }
+            "BETWEEN" -> {
+                val s = startMarker.trim()
+                val e = endMarker.trim()
+                val sliced = sliceBetweenRaw(source, s, e).ifEmpty { sliceBetweenRaw(fullSourceFallback, s, e) }
+                extractFirstNumber(sliced.ifEmpty { source })
+            }
+            else -> extractFirstNumber(source)
+        }
+    }
+
+    private fun findMarkerIndex(source: String, marker: String, fromIndex: Int = 0): Int {
+        if (marker.isEmpty() || fromIndex >= source.length) return -1
+        val exact = source.indexOf(marker, fromIndex)
+        if (exact >= 0) return exact
+        return source.indexOf(marker, fromIndex, ignoreCase = true)
+    }
+
+    private fun sliceAfterRaw(source: String, start: String): String {
+        val sIdx = findMarkerIndex(source, start, 0)
+        if (sIdx < 0) return ""
+        return source.substring(sIdx + start.length).trim()
+    }
+
+    private fun sliceBeforeRaw(source: String, end: String): String {
+        val eIdx = findMarkerIndex(source, end, 0)
+        if (eIdx < 0) return ""
+        return source.substring(0, eIdx).trim()
+    }
+
+    private fun sliceBetweenRaw(source: String, start: String, end: String): String {
+        val afterStart = if (start.isNotEmpty()) {
+            val sIdx = findMarkerIndex(source, start, 0)
+            if (sIdx < 0) return ""
+            source.substring(sIdx + start.length)
+        } else {
+            source
+        }
+
+        val sliced = if (end.isNotEmpty()) {
+            val eIdx = findMarkerIndex(afterStart, end, 0)
+            if (eIdx < 0) return ""
+            afterStart.substring(0, eIdx)
+        } else {
+            afterStart
+        }
+
+        return sliced.trim()
+    }
+
+    private fun parseDigitsToLong(raw: String): Long {
+        val intPart = raw.substringBefore(".")
+        val digits = intPart.replace(Regex("[^0-9]"), "")
+        return digits.toLongOrNull() ?: 0L
+    }
+
+    private fun extractNumbersList(text: String): List<Long> {
+        val out = mutableListOf<Long>()
+        val matches = Regex("[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+").findAll(text)
+        for (m in matches) {
+            val v = m.value.replace(",", "").toLongOrNull() ?: 0L
+            if (v > 0L) out.add(v)
+        }
+        return out
+    }
+
+    private fun extractFirstNumber(text: String): Long {
+        val currencyMatch = Regex("(?:₩|\\$|USD|JPY|EUR|GBP)?\\s*[0-9]{1,3}(?:,[0-9]{3})+(?:\\.[0-9]+)?\\s*(?:원|KRW|USD|JPY|EUR|GBP)?").find(text)
+        if (currencyMatch != null) {
+            val v = extractNumbersList(currencyMatch.value).firstOrNull()
+            if (v != null && v > 0L) return v
+        }
+        return extractNumbersList(text).firstOrNull() ?: 0L
+    }
+
+    private fun extractLastNumber(text: String): Long {
+        val currencyMatches = Regex("(?:₩|\\$|USD|JPY|EUR|GBP)?\\s*[0-9]{1,3}(?:,[0-9]{3})+(?:\\.[0-9]+)?\\s*(?:원|KRW|USD|JPY|EUR|GBP)?").findAll(text).toList()
+        for (m in currencyMatches.asReversed()) {
+            val v = extractNumbersList(m.value).lastOrNull()
+            if (v != null && v > 0L) return v
+        }
+        return extractNumbersList(text).lastOrNull() ?: 0L
+    }
+}
