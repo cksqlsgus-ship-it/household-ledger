@@ -3197,7 +3197,6 @@ class MainActivity : Activity() {
             val targetY = savedDialogScrollY
             if (targetY > 0) {
                 scroll.post { scroll.scrollTo(0, targetY) }
-                scroll.postDelayed({ scroll.scrollTo(0, targetY) }, 120L)
             }
         }
 
@@ -3632,7 +3631,10 @@ class MainActivity : Activity() {
         }
 
         val nf = NumberFormat.getNumberInstance(Locale.KOREA)
-        val runPreviewBtn = makePillButton(isDark, "결과 미리보기 갱신", isActive = true) {
+        lateinit var runPreviewBtn: TextView
+        runPreviewBtn = makePillButton(isDark, "결과 미리보기 갱신", isActive = true) {
+            runPreviewBtn.clearFocus()
+            sampleEdit.clearFocus()
             val sample = sampleEdit.text.toString()
             val draft = buildDraftTemplate()
             val preview = NotificationParser.previewTemplate(this, draft, sample)
@@ -3659,6 +3661,7 @@ class MainActivity : Activity() {
             }
             keepDialogScrollPosition()
         }.apply {
+            isFocusableInTouchMode = false
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
