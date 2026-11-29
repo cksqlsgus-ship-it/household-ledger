@@ -2793,7 +2793,7 @@ class MainActivity : Activity() {
             setTypeface(null, Typeface.BOLD)
         })
         tplTitleCol.addView(TextView(this).apply {
-            text = "세부 품목 선추출 · 품목 문자 제외 · 인식 순서 및 미리보기 관리"
+            text = "세부 품목 자동 분리 · 품목 글자 지우기 · 인식 순서 및 미리보기 관리"
             setTextColor(textSecondary)
             textSize = sp(12f)
             setPadding(0, dp(3), 0, 0)
@@ -2872,10 +2872,10 @@ class MainActivity : Activity() {
                 })
 
                 tCard.addView(TextView(this).apply {
-                    val multiDesc = if (tpl.multiItemEnabled) "세부품목 다중(${tpl.multiItemBlockEnd})" else "품목:${tpl.itemMode}"
-                    val exItemDesc = if (tpl.excludeExtractedItems) "품목문자 제외" else "원문유지"
+                    val endMarkDesc = if (tpl.multiItemBlockEnd.isNotBlank()) "끝기준:${tpl.multiItemBlockEnd}" else "자동분리"
+                    val exItemDesc = if (tpl.excludeExtractedItems) "품목글자 지우기" else "원문유지"
                     val koOrder = orderCodesToKorean(tpl.extractionOrder)
-                    text = "$multiDesc · $exItemDesc · 순서:$koOrder"
+                    text = "$endMarkDesc · $exItemDesc · 순서:$koOrder"
                     setTextColor(textSecondary)
                     textSize = sp(10.5f)
                     setPadding(0, dp(2), 0, 0)
@@ -3322,38 +3322,19 @@ class MainActivity : Activity() {
         box.addView(basicCard)
 
         val orderCard = makeSectionCard()
-        addSectionTitle(orderCard, "2. 세부 품목 선추출 및 인식 순서")
+        addSectionTitle(orderCard, "2. 세부 품목 자동 분리 및 인식 순서")
 
-        var multiItemOn = existing?.multiItemEnabled ?: false
         var excludeItemsOn = existing?.excludeExtractedItems ?: true
-
-        val multiBtnView = TextView(this).apply {
-            text = if (multiItemOn) "✓ 여러 세부 품목 블록 자동 분리 (켜짐)" else "여러 세부 품목 블록 자동 분리 (꺼짐)"
-            textSize = sp(12f)
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(if (multiItemOn) Color.WHITE else labelColor)
-            background = roundBg(
-                if (multiItemOn) Color.parseColor("#B93844")
-                else if (isDark) Color.parseColor("#2C2C2E") else Color.parseColor("#E5E5EA"),
-                12
-            )
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(4) }
-        }
-        orderCard.addView(multiBtnView)
 
         val blockEndEdit = addTextEdit(
             orderCard,
-            "세부 품목 끝 기준 문자",
+            "세부 품목 끝 기준 글자",
             existing?.multiItemBlockEnd ?: "판매자",
             "예: 판매자"
         )
 
         val excludeItemsBtnView = TextView(this).apply {
-            text = if (excludeItemsOn) "✓ 추출된 세부 품목 문자를 원문에서 제외 (켜짐)" else "추출된 세부 품목 문자를 원문에서 제외 (꺼짐)"
+            text = if (excludeItemsOn) "✓ 뽑힌 품목 글자를 본문에서 지우기 (켜짐)" else "뽑힌 품목 글자를 본문에서 지우기 (꺼짐)"
             textSize = sp(12f)
             setTypeface(null, Typeface.BOLD)
             setTextColor(if (excludeItemsOn) Color.WHITE else labelColor)
@@ -3367,27 +3348,15 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = dp(6)
+                topMargin = dp(8)
                 bottomMargin = dp(4)
             }
         }
         orderCard.addView(excludeItemsBtnView)
 
-        multiBtnView.setOnClickListener {
-            multiItemOn = !multiItemOn
-            multiBtnView.text = if (multiItemOn) "✓ 여러 세부 품목 블록 자동 분리 (켜짐)" else "여러 세부 품목 블록 자동 분리 (꺼짐)"
-            multiBtnView.setTextColor(if (multiItemOn) Color.WHITE else labelColor)
-            multiBtnView.background = roundBg(
-                if (multiItemOn) Color.parseColor("#B93844")
-                else if (isDark) Color.parseColor("#2C2C2E") else Color.parseColor("#E5E5EA"),
-                12
-            )
-            keepDialogScrollPosition()
-        }
-
         excludeItemsBtnView.setOnClickListener {
             excludeItemsOn = !excludeItemsOn
-            excludeItemsBtnView.text = if (excludeItemsOn) "✓ 추출된 세부 품목 문자를 원문에서 제외 (켜짐)" else "추출된 세부 품목 문자를 원문에서 제외 (꺼짐)"
+            excludeItemsBtnView.text = if (excludeItemsOn) "✓ 뽑힌 품목 글자를 본문에서 지우기 (켜짐)" else "뽑힌 품목 글자를 본문에서 지우기 (꺼짐)"
             excludeItemsBtnView.setTextColor(if (excludeItemsOn) Color.WHITE else labelColor)
             excludeItemsBtnView.background = roundBg(
                 if (excludeItemsOn) Color.parseColor("#B93844")
@@ -3484,7 +3453,7 @@ class MainActivity : Activity() {
         )
 
         val itemInputs = addExtractorBlock(
-            fieldLabel = "단일 품목 추출",
+            fieldLabel = "품목 추가 기준",
             options = textOptions,
             initialCode = existing?.itemMode ?: "AUTO",
             initialValue = existing?.itemValue ?: "",
@@ -3619,7 +3588,7 @@ class MainActivity : Activity() {
                 excludeWords = excludeEdit.text.toString().trim(),
                 actionType = actionCode,
                 category = selectedCat,
-                multiItemEnabled = multiItemOn,
+                multiItemEnabled = true,
                 multiItemBlockEnd = blockEndEdit.text.toString().trim().ifEmpty { "판매자" },
                 excludeExtractedItems = excludeItemsOn,
                 extractionOrder = mappedOrder,
