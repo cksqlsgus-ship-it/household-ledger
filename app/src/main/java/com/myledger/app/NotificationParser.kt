@@ -102,12 +102,7 @@ object NotificationParser {
         val templates = LedgerStorage.getParserTemplates(context)
         val matchedTemplate = findMatchingTemplate(templates, rawCombined)
 
-        val cleanedText = applyExclusions(
-            source = rawCombined,
-            excludeWordsRaw = matchedTemplate?.excludeWords.orEmpty(),
-            excludeStart = matchedTemplate?.excludeStart.orEmpty(),
-            excludeEnd = matchedTemplate?.excludeEnd.orEmpty()
-        )
+        val cleanedText = removeExcludedLines(rawCombined, matchedTemplate?.excludeWords.orEmpty())
         val fallbackMerchant = title.trim().ifEmpty {
             cleanedText.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: "기타 내역"
         }
@@ -190,12 +185,7 @@ object NotificationParser {
             )
         }
 
-        val cleanedText = applyExclusions(
-            source = rawCombined,
-            excludeWordsRaw = template.excludeWords,
-            excludeStart = template.excludeStart,
-            excludeEnd = template.excludeEnd
-        )
+        val cleanedText = removeExcludedLines(rawCombined, template.excludeWords)
         val fallbackMerchant = cleanedText.lineSequence()
             .map { it.trim() }
             .firstOrNull { it.isNotEmpty() } ?: "기타 내역"
@@ -297,7 +287,7 @@ object NotificationParser {
                             val iAmt = itObj.optLong("amount", 0L)
                             val iCat = itObj.optString("category", resolvedCategory)
                             qtySum += iQty
-                            lines.add("• [$iCat] $iName (${iQty}개) : ${nf.format(iAmt)}원")
+                            lines.add("• [$iCat]$iName (${iQty}개) : ${nf.format(iAmt)}원")
                         }
                         itemSummary = lines.joinToString("\n")
                         if (totalQuantity.isBlank() && qtySum > 0) {
@@ -414,50 +404,6 @@ object NotificationParser {
                 itemsJson = itemsArr.toString()
             )
         )
-    }
-
-    private fun applyExclusions(
-        source: String,
-        excludeWordsRaw: String,
-        excludeStart: String,
-        excludeEnd: String
-    ): String {
-        var result = removeExcludedRange(source, excludeStart, excludeEnd)
-        result = removeExcludedLines(result, excludeWordsRaw)
-        return result
-    }
-
-    private fun removeExcludedRange(source: String, startMarker: String, endMarker: String): String {
-        val s = startMarker.trim()
-        val e = endMarker.trim()
-        if (s.isEmpty() && e.isEmpty()) return source.trim()
-
-        var out = source
-        if (s.isNotEmpty() && e.isNotEmpty()) {
-            val sIdx = findMarkerIndex(out, s, 0)
-            if (sIdx >= 0) {
-                val eIdx = findMarkerIndex(out, e, sIdx + s.length)
-                if (eIdx >= 0) {
-                    out = out.removeRange(sIdx, eIdx + e.length)
-                }
-            }
-        } else if (s.isNotEmpty()) {
-            val sIdx = findMarkerIndex(out, s, 0)
-            if (sIdx >= 0) {
-                out = out.removeRange(sIdx, out.length)
-            }
-        } else if (e.isNotEmpty()) {
-            val eIdx = findMarkerIndex(out, e, 0)
-            if (eIdx >= 0) {
-                out = out.removeRange(0, eIdx + e.length)
-            }
-        }
-
-        return out.lineSequence()
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .joinToString("\n")
-            .trim()
     }
 
     private data class MultiItemResult(
@@ -601,19 +547,65 @@ object NotificationParser {
         return null
     }
 
+    private fun removeRangeFromText(source: String, startToken: String, endToken: String): String {
+        val s = startToken.trim()
+        val e = endToken.trim()
+        if (s.isEmpty() && e.isEmpty()) return source
+
+        if (s.isNotEmpty() && e.isNotEmpty()) {
+            val sIdx = findMarkerIndex(source, s, 0)
+            if (sIdx < 0) return source
+            val eIdx = findMarkerIndex(source, e, sIdx + s.length)
+            if (eIdx < 0) return source
+            val cutEnd = (eIdx + e.length).coerceAtMost(source.length)
+            return (source.substring(0, sIdx) + "\n" + source.substring(cutEnd))
+                .replace(Regex("""\n\s*\n+"""), "\n")
+                .trim()
+        }
+
+        if (s.isNotEmpty()) {
+            val sIdx = findMarkerIndex(source, s, 0)
+            if (sIdx < 0) return source
+            return source.substring(0, sIdx).trim()
+        }
+
+        val eIdx = findMarkerIndex(source, e, 0)
+        if (eIdx < 0) return source
+        return source.substring((eIdx + e.length).coerceAtMost(source.length)).trim()
+    }
+
     private fun removeExcludedLines(text: String, excludeWordsRaw: String): String {
-        val excludes = splitTokens(excludeWordsRaw).map { it.lowercase(Locale.KOREA) }
-        if (excludes.isEmpty()) return text.trim()
+        val tokens = splitTokens(excludeWordsRaw)
+        if (tokens.isEmpty()) return text.trim()
 
-        val filtered = text.lineSequence()
-            .filter { line ->
-                val lowerLine = line.lowercase(Locale.KOREA)
-                excludes.none { token -> lowerLine.contains(token) }
+        var current = text.trim()
+        val lineWords = mutableListOf<String>()
+
+        for (tok in tokens) {
+            val tildeIdx = tok.indexOf('~')
+            if (tildeIdx >= 0) {
+                val startPart = tok.substring(0, tildeIdx).trim()
+                val endPart = tok.substring(tildeIdx + 1).trim()
+                current = removeRangeFromText(current, startPart, endPart)
+            } else {
+                lineWords.add(tok.lowercase(Locale.KOREA))
             }
-            .joinToString("\n")
-            .trim()
+        }
 
-        return if (filtered.isNotEmpty()) filtered else text.trim()
+        if (lineWords.isNotEmpty() && current.isNotEmpty()) {
+            val filtered = current.lineSequence()
+                .filter { line ->
+                    val lowerLine = line.lowercase(Locale.KOREA)
+                    lineWords.none { word -> lowerLine.contains(word) }
+                }
+                .joinToString("\n")
+                .trim()
+            if (filtered.isNotEmpty()) {
+                current = filtered
+            }
+        }
+
+        return if (current.isNotEmpty()) current else text.trim()
     }
 
     private fun splitTokens(raw: String): List<String> {
@@ -662,117 +654,4 @@ object NotificationParser {
             else -> fallback
         }
 
-        if (rawExtracted.isBlank()) return fallback
-        return if (stripAmountsIfRange) {
-            val stripped = stripAmountStrings(rawExtracted)
-            stripped.ifEmpty { fallback }
-        } else {
-            rawExtracted
-        }
-    }
-
-    private fun extractAmountField(
-        source: String,
-        mode: String,
-        fixedOrMarker: String,
-        startMarker: String,
-        endMarker: String,
-        fullSourceFallback: String
-    ): Long {
-        val cleanMode = mode.trim().uppercase(Locale.KOREA)
-        return when (cleanMode) {
-            "FIXED" -> parseDigitsToLong(fixedOrMarker)
-            "LAST" -> extractLastNumber(source).let { if (it > 0L) it else extractLastNumber(fullSourceFallback) }
-            "AFTER" -> {
-                val anchor = startMarker.trim().ifEmpty { fixedOrMarker.trim() }
-                val sliced = if (anchor.isNotEmpty()) sliceAfterRaw(source, anchor).ifEmpty { sliceAfterRaw(fullSourceFallback, anchor) } else source
-                extractFirstNumber(sliced.ifEmpty { source })
-            }
-            "BEFORE" -> {
-                val anchor = endMarker.trim().ifEmpty { fixedOrMarker.trim() }
-                val sliced = if (anchor.isNotEmpty()) sliceBeforeRaw(source, anchor).ifEmpty { sliceBeforeRaw(fullSourceFallback, anchor) } else source
-                extractLastNumber(sliced.ifEmpty { source })
-            }
-            "BETWEEN" -> {
-                val s = startMarker.trim()
-                val e = endMarker.trim()
-                val sliced = sliceBetweenRaw(source, s, e).ifEmpty { sliceBetweenRaw(fullSourceFallback, s, e) }
-                extractFirstNumber(sliced.ifEmpty { source })
-            }
-            else -> extractFirstNumber(source)
-        }
-    }
-
-    private fun findMarkerIndex(source: String, marker: String, fromIndex: Int = 0): Int {
-        if (marker.isEmpty() || fromIndex >= source.length) return -1
-        val exact = source.indexOf(marker, fromIndex)
-        if (exact >= 0) return exact
-        return source.indexOf(marker, fromIndex, ignoreCase = true)
-    }
-
-    private fun sliceAfterRaw(source: String, start: String): String {
-        val sIdx = findMarkerIndex(source, start, 0)
-        if (sIdx < 0) return ""
-        return source.substring(sIdx + start.length).trim()
-    }
-
-    private fun sliceBeforeRaw(source: String, end: String): String {
-        val eIdx = findMarkerIndex(source, end, 0)
-        if (eIdx < 0) return ""
-        return source.substring(0, eIdx).trim()
-    }
-
-    private fun sliceBetweenRaw(source: String, start: String, end: String): String {
-        val afterStart = if (start.isNotEmpty()) {
-            val sIdx = findMarkerIndex(source, start, 0)
-            if (sIdx < 0) return ""
-            source.substring(sIdx + start.length)
-        } else {
-            source
-        }
-
-        val sliced = if (end.isNotEmpty()) {
-            val eIdx = findMarkerIndex(afterStart, end, 0)
-            if (eIdx < 0) return ""
-            afterStart.substring(0, eIdx)
-        } else {
-            afterStart
-        }
-
-        return sliced.trim()
-    }
-
-    private fun parseDigitsToLong(raw: String): Long {
-        val intPart = raw.substringBefore(".")
-        val digits = intPart.replace(Regex("""[^0-9]"""), "")
-        return digits.toLongOrNull() ?: 0L
-    }
-
-    private fun extractNumbersList(text: String): List<Long> {
-        val out = mutableListOf<Long>()
-        val matches = Regex("""[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+""").findAll(text)
-        for (m in matches) {
-            val v = m.value.replace(",", "").toLongOrNull() ?: 0L
-            if (v > 0L) out.add(v)
-        }
-        return out
-    }
-
-    private fun extractFirstNumber(text: String): Long {
-        val currencyMatch = Regex("""(?:₩|\$|USD|JPY|EUR|GBP)\s*[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,3}(?:,[0-9]{3})+\s*(?:원|KRW|USD|JPY|EUR|GBP)""").find(text)
-        if (currencyMatch != null) {
-            val v = extractNumbersList(currencyMatch.value).firstOrNull()
-            if (v != null && v > 0L) return v
-        }
-        return extractNumbersList(text).firstOrNull() ?: 0L
-    }
-
-    private fun extractLastNumber(text: String): Long {
-        val currencyMatches = Regex("""(?:₩|\$|USD|JPY|EUR|GBP)\s*[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,3}(?:,[0-9]{3})+\s*(?:원|KRW|USD|JPY|EUR|GBP)""").findAll(text).toList()
-        for (m in currencyMatches.asReversed()) {
-            val v = extractNumbersList(m.value).lastOrNull()
-            if (v != null && v > 0L) return v
-        }
-        return extractNumbersList(text).lastOrNull() ?: 0L
-    }
-}
+        if (raw
