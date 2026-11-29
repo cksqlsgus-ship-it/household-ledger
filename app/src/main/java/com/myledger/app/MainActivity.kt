@@ -254,6 +254,26 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun formatSeparateSubItemsPreview(itemsJson: String, nf: NumberFormat): String {
+        return try {
+            val arr = JSONArray(itemsJson)
+            if (arr.length() == 0) return "(없음)"
+            val blocks = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val name = obj.optString("name", "").trim().ifEmpty { "품목 ${i + 1}" }
+                val qty = obj.optInt("qty", 1).coerceAtLeast(1)
+                val amt = obj.optLong("amount", 0L)
+                blocks.add(
+                    "[${i + 1}] $name\n    · 수량: ${qty}개\n    · 가격: ${nf.format(amt)}원"
+                )
+            }
+            if (blocks.isEmpty()) "(없음)" else blocks.joinToString("\n\n")
+        } catch (_: Exception) {
+            "(없음)"
+        }
+    }
+
     private fun formatCardCategorySummary(recordObj: JSONObject, subItems: List<SubItemDraft>): String {
         val baseCat = recordObj.optString("category", "기타")
         if (subItems.isEmpty()) return baseCat
@@ -3575,7 +3595,7 @@ class MainActivity : Activity() {
             setPadding(dp(10), dp(8), dp(10), dp(8))
         }
         parsedResultBox.addView(TextView(this).apply {
-            text = "결과 (추출된 결제 정보 및 세부 품목)"
+            text = "결과 (추출된 결제 정보 및 개별 세부 품목)"
             textSize = sp(11.5f)
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#34D399"))
@@ -3651,13 +3671,15 @@ class MainActivity : Activity() {
                 .joinToString(" → ")
                 .ifEmpty { "-" }
 
+            val separateItemsText = formatSeparateSubItemsPreview(p.itemsJson, nf)
+
             parsedOutputView.text = buildString {
                 append("저장 여부: ${if (p.shouldSave) "기록됨" else "저장 안 됨 / 확인 필요"}\n")
                 append("종류/카테고리: ${p.type} / ${p.category}\n")
                 append("결제처/제목: ${p.merchant.ifEmpty { "-" }}\n")
                 append("경로(보낸곳→받는곳): $flowDesc\n")
-                append("총 금액: ${nf.format(p.amount)}원 · 총 수량: ${p.totalQuantity.ifEmpty { "-" }}\n")
-                append("세부 품목:\n${p.itemSummary.ifEmpty { "(없음)" }}")
+                append("총 금액: ${nf.format(p.amount)}원 · 총 수량: ${p.totalQuantity.ifEmpty { "-" }}\n\n")
+                append("세부 품목 (품목별 분리):\n$separateItemsText")
             }
             keepDialogScrollPosition()
         }.apply {
