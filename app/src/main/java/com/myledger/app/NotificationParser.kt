@@ -27,6 +27,12 @@ data class ParsedEntry(
     val itemsJson: String = "[]"
 )
 
+data class TemplatePreviewResult(
+    val cleanedText: String,
+    val remainingTextAfterItems: String,
+    val parsed: ParsedEntry
+)
+
 object NotificationParser {
 
     val CATEGORIES = listOf(
@@ -123,198 +129,15 @@ object NotificationParser {
         val classifyRule = findMatchingClassifyRule(rules, rawCombined, cleanedText)
 
         if (matchedTemplate != null) {
-            if (matchedTemplate.actionType == "delete") {
-                return ParsedEntry(
-                    shouldSave = false,
-                    type = "exp",
-                    category = matchedTemplate.category,
-                    merchant = fallbackMerchant,
-                    fromAccount = "",
-                    toAccount = "",
-                    balanceInfo = "",
-                    itemSummary = "",
-                    totalQuantity = "",
-                    amount = 0L,
-                    cleanRawText = cleanedText
-                )
-            }
-
-            val baseType = when (matchedTemplate.actionType) {
-                "inc" -> "inc"
-                "trn" -> "trn"
-                else -> "exp"
-            }
-            val baseCategory = if (baseType == "trn" && matchedTemplate.category == "기타") {
-                "이체/계좌이동"
-            } else {
-                matchedTemplate.category.ifBlank { "기타" }
-            }
-            val (resolvedType, resolvedCategory) = applyRuleOverride(baseType, baseCategory, classifyRule)
-
-            var workingText = cleanedText
-            var itemsArr = JSONArray()
-            var itemSummary = ""
-            var totalQuantity = ""
-            var merchant = fallbackMerchant
-            var fromAccount = ""
-            var toAccount = ""
-            var amount = 0L
-
-            val defaultOrder = listOf("ITEMS", "AMOUNT", "FROM_ACCOUNT", "TO_ACCOUNT", "MERCHANT", "QUANTITY")
-            val orderedSteps = matchedTemplate.extractionOrder
-                .split(",", "\n", "|")
-                .map { it.trim().uppercase(Locale.KOREA) }
-                .filter { it.isNotEmpty() }
-                .distinct()
-                .let { custom ->
-                    val merged = custom.toMutableList()
-                    for (d in defaultOrder) {
-                        if (!merged.contains(d)) merged.add(d)
-                    }
-                    merged
-                }
-
-            val nf = NumberFormat.getNumberInstance(Locale.KOREA)
-
-            for (step in orderedSteps) {
-                when (step) {
-                    "ITEMS" -> {
-                        if (matchedTemplate.multiItemEnabled) {
-                            val extracted = extractMultiItems(
-                                source = workingText,
-                                blockEndMarker = matchedTemplate.multiItemBlockEnd.trim(),
-                                defaultCategory = resolvedCategory
-                            )
-                            itemsArr = extracted.itemsArray
-                            if (itemsArr.length() > 0) {
-                                val lines = mutableListOf<String>()
-                                var qtySum = 0
-                                for (idx in 0 until itemsArr.length()) {
-                                    val itObj = itemsArr.optJSONObject(idx) ?: continue
-                                    val iName = itObj.optString("name", "")
-                                    val iQty = itObj.optInt("qty", 1).coerceAtLeast(1)
-                                    val iAmt = itObj.optLong("amount", 0L)
-                                    val iCat = itObj.optString("category", resolvedCategory)
-                                    qtySum += iQty
-                                    lines.add("• [$iCat] $iName (${iQty}개) : ${nf.format(iAmt)}원")
-                                }
-                                itemSummary = lines.joinToString("\n")
-                                if (totalQuantity.isBlank() && qtySum > 0) {
-                                    totalQuantity = "${qtySum}개"
-                                }
-                            }
-                            if (matchedTemplate.excludeExtractedItems && extracted.consumedFragments.isNotEmpty()) {
-                                workingText = removeFragments(workingText, extracted.consumedFragments)
-                            }
-                        } else {
-                            val singleItem = extractTextField(
-                                source = workingText,
-                                mode = matchedTemplate.itemMode,
-                                fixedOrSingle = matchedTemplate.itemValue,
-                                startMarker = matchedTemplate.itemStart,
-                                endMarker = matchedTemplate.itemEnd,
-                                fallback = ""
-                            )
-                            if (singleItem.isNotBlank()) {
-                                itemSummary = singleItem
-                                val singleAmt = extractFirstNumber(singleItem)
-                                itemsArr = JSONArray().apply {
-                                    put(
-                                        JSONObject().apply {
-                                            put("name", singleItem)
-                                            put("qty", 1)
-                                            put("amount", singleAmt)
-                                            put("category", resolvedCategory)
-                                        }
-                                    )
-                                }
-                                if (matchedTemplate.excludeExtractedItems) {
-                                    workingText = removeFragments(workingText, listOf(singleItem))
-                                }
-                            }
-                        }
-                    }
-                    "AMOUNT" -> {
-                        amount = extractAmountField(
-                            source = workingText,
-                            mode = matchedTemplate.amountMode,
-                            fixedOrMarker = matchedTemplate.amountValue,
-                            startMarker = matchedTemplate.amountStart,
-                            endMarker = matchedTemplate.amountEnd
-                        )
-                    }
-                    "FROM_ACCOUNT" -> {
-                        fromAccount = extractTextField(
-                            source = workingText,
-                            mode = matchedTemplate.fromAccountMode,
-                            fixedOrSingle = matchedTemplate.fromAccountValue,
-                            startMarker = matchedTemplate.fromAccountStart,
-                            endMarker = matchedTemplate.fromAccountEnd,
-                            fallback = ""
-                        )
-                    }
-                    "TO_ACCOUNT" -> {
-                        toAccount = extractTextField(
-                            source = workingText,
-                            mode = matchedTemplate.toAccountMode,
-                            fixedOrSingle = matchedTemplate.toAccountValue,
-                            startMarker = matchedTemplate.toAccountStart,
-                            endMarker = matchedTemplate.toAccountEnd,
-                            fallback = ""
-                        )
-                    }
-                    "MERCHANT" -> {
-                        merchant = extractTextField(
-                            source = workingText,
-                            mode = matchedTemplate.merchantMode,
-                            fixedOrSingle = matchedTemplate.merchantValue,
-                            startMarker = matchedTemplate.merchantStart,
-                            endMarker = matchedTemplate.merchantEnd,
-                            fallback = fallbackMerchant
-                        ).ifBlank { fallbackMerchant }
-                    }
-                    "QUANTITY" -> {
-                        val q = extractTextField(
-                            source = workingText,
-                            mode = matchedTemplate.quantityMode,
-                            fixedOrSingle = matchedTemplate.quantityValue,
-                            startMarker = matchedTemplate.quantityStart,
-                            endMarker = matchedTemplate.quantityEnd,
-                            fallback = ""
-                        )
-                        if (q.isNotBlank()) {
-                            totalQuantity = q
-                        }
-                    }
-                }
-            }
-
-            if (amount <= 0L && itemsArr.length() > 0) {
-                var sum = 0L
-                for (idx in 0 until itemsArr.length()) {
-                    sum += itemsArr.optJSONObject(idx)?.optLong("amount", 0L) ?: 0L
-                }
-                amount = sum
-            }
-
-            if (totalQuantity.isBlank() && itemsArr.length() > 0) {
-                totalQuantity = "${itemsArr.length()}개"
-            }
-
-            return ParsedEntry(
-                shouldSave = amount > 0L,
-                type = resolvedType,
-                category = resolvedCategory,
-                merchant = merchant,
-                fromAccount = fromAccount,
-                toAccount = toAccount,
-                balanceInfo = "",
-                itemSummary = itemSummary,
-                totalQuantity = totalQuantity,
-                amount = amount,
-                cleanRawText = cleanedText,
-                itemsJson = itemsArr.toString()
+            val exec = executeTemplatePipeline(
+                context = context,
+                template = matchedTemplate,
+                rawCombined = rawCombined,
+                cleanedText = cleanedText,
+                fallbackMerchant = fallbackMerchant,
+                classifyRule = classifyRule
             )
+            return exec.parsed
         }
 
         val amount = extractFirstNumber(cleanedText)
@@ -332,6 +155,264 @@ object NotificationParser {
             totalQuantity = "",
             amount = amount,
             cleanRawText = cleanedText
+        )
+    }
+
+    fun previewTemplate(context: Context, template: ParserTemplate, sampleText: String): TemplatePreviewResult {
+        val rawCombined = sampleText.trim()
+        if (rawCombined.isEmpty()) {
+            return TemplatePreviewResult(
+                cleanedText = "",
+                remainingTextAfterItems = "",
+                parsed = ParsedEntry(
+                    shouldSave = false,
+                    type = when (template.actionType) {
+                        "inc" -> "inc"
+                        "trn" -> "trn"
+                        else -> "exp"
+                    },
+                    category = template.category.ifBlank { "기타" },
+                    merchant = "",
+                    fromAccount = "",
+                    toAccount = "",
+                    balanceInfo = "",
+                    itemSummary = "",
+                    totalQuantity = "",
+                    amount = 0L,
+                    cleanRawText = "",
+                    itemsJson = "[]"
+                )
+            )
+        }
+
+        val cleanedText = removeExcludedLines(rawCombined, template.excludeWords)
+        val fallbackMerchant = cleanedText.lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.isNotEmpty() } ?: "기타 내역"
+
+        val classifyRule = findMatchingClassifyRule(LedgerStorage.getAutoRules(context), rawCombined, cleanedText)
+        return executeTemplatePipeline(
+            context = context,
+            template = template,
+            rawCombined = rawCombined,
+            cleanedText = cleanedText,
+            fallbackMerchant = fallbackMerchant,
+            classifyRule = classifyRule
+        )
+    }
+
+    private fun executeTemplatePipeline(
+        context: Context,
+        template: ParserTemplate,
+        rawCombined: String,
+        cleanedText: String,
+        fallbackMerchant: String,
+        classifyRule: AutoRule?
+    ): TemplatePreviewResult {
+        val baseType = when (template.actionType) {
+            "inc" -> "inc"
+            "trn" -> "trn"
+            "delete" -> "exp"
+            else -> "exp"
+        }
+        val baseCategory = if (baseType == "trn" && template.category == "기타") {
+            "이체/계좌이동"
+        } else {
+            template.category.ifBlank { "기타" }
+        }
+        val (resolvedType, resolvedCategory) = applyRuleOverride(baseType, baseCategory, classifyRule)
+
+        if (template.actionType == "delete") {
+            return TemplatePreviewResult(
+                cleanedText = cleanedText,
+                remainingTextAfterItems = cleanedText,
+                parsed = ParsedEntry(
+                    shouldSave = false,
+                    type = resolvedType,
+                    category = resolvedCategory,
+                    merchant = fallbackMerchant,
+                    fromAccount = "",
+                    toAccount = "",
+                    balanceInfo = "",
+                    itemSummary = "",
+                    totalQuantity = "",
+                    amount = 0L,
+                    cleanRawText = cleanedText,
+                    itemsJson = "[]"
+                )
+            )
+        }
+
+        var workingText = cleanedText
+        var itemsArr = JSONArray()
+        var itemSummary = ""
+        var totalQuantity = ""
+        var merchant = fallbackMerchant
+        var fromAccount = ""
+        var toAccount = ""
+        var amount = 0L
+
+        val defaultOrder = listOf("ITEMS", "AMOUNT", "FROM_ACCOUNT", "TO_ACCOUNT", "MERCHANT", "QUANTITY")
+        val orderedSteps = template.extractionOrder
+            .split(",", "\n", "|")
+            .map { it.trim().uppercase(Locale.KOREA) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .let { custom ->
+                val merged = custom.toMutableList()
+                for (d in defaultOrder) {
+                    if (!merged.contains(d)) merged.add(d)
+                }
+                merged
+            }
+
+        val nf = NumberFormat.getNumberInstance(Locale.KOREA)
+
+        for (step in orderedSteps) {
+            when (step) {
+                "ITEMS" -> {
+                    if (template.multiItemEnabled) {
+                        val extracted = extractMultiItems(
+                            source = workingText,
+                            blockEndMarker = template.multiItemBlockEnd.trim(),
+                            defaultCategory = resolvedCategory
+                        )
+                        itemsArr = extracted.itemsArray
+                        if (itemsArr.length() > 0) {
+                            val lines = mutableListOf<String>()
+                            var qtySum = 0
+                            for (idx in 0 until itemsArr.length()) {
+                                val itObj = itemsArr.optJSONObject(idx) ?: continue
+                                val iName = itObj.optString("name", "")
+                                val iQty = itObj.optInt("qty", 1).coerceAtLeast(1)
+                                val iAmt = itObj.optLong("amount", 0L)
+                                val iCat = itObj.optString("category", resolvedCategory)
+                                qtySum += iQty
+                                lines.add("• [$iCat]$iName (${iQty}개) : ${nf.format(iAmt)}원")
+                            }
+                            itemSummary = lines.joinToString("\n")
+                            if (totalQuantity.isBlank() && qtySum > 0) {
+                                totalQuantity = "${qtySum}개"
+                            }
+                        }
+                        if (template.excludeExtractedItems && extracted.consumedFragments.isNotEmpty()) {
+                            workingText = removeFragments(workingText, extracted.consumedFragments)
+                        }
+                    } else {
+                        val singleItem = extractTextField(
+                            source = workingText,
+                            mode = template.itemMode,
+                            fixedOrSingle = template.itemValue,
+                            startMarker = template.itemStart,
+                            endMarker = template.itemEnd,
+                            fallback = ""
+                        )
+                        if (singleItem.isNotBlank()) {
+                            itemSummary = singleItem
+                            val singleAmt = extractFirstNumber(singleItem)
+                            itemsArr = JSONArray().apply {
+                                put(
+                                    JSONObject().apply {
+                                        put("name", singleItem)
+                                        put("qty", 1)
+                                        put("amount", singleAmt)
+                                        put("category", resolvedCategory)
+                                    }
+                                )
+                            }
+                            if (template.excludeExtractedItems) {
+                                workingText = removeFragments(workingText, listOf(singleItem))
+                            }
+                        }
+                    }
+                }
+                "AMOUNT" -> {
+                    amount = extractAmountField(
+                        source = workingText,
+                        mode = template.amountMode,
+                        fixedOrMarker = template.amountValue,
+                        startMarker = template.amountStart,
+                        endMarker = template.amountEnd
+                    )
+                }
+                "FROM_ACCOUNT" -> {
+                    fromAccount = extractTextField(
+                        source = workingText,
+                        mode = template.fromAccountMode,
+                        fixedOrSingle = template.fromAccountValue,
+                        startMarker = template.fromAccountStart,
+                        endMarker = template.fromAccountEnd,
+                        fallback = ""
+                    )
+                }
+                "TO_ACCOUNT" -> {
+                    toAccount = extractTextField(
+                        source = workingText,
+                        mode = template.toAccountMode,
+                        fixedOrSingle = template.toAccountValue,
+                        startMarker = template.toAccountStart,
+                        endMarker = template.toAccountEnd,
+                        fallback = ""
+                    )
+                }
+                "MERCHANT" -> {
+                    merchant = extractTextField(
+                        source = workingText,
+                        mode = template.merchantMode,
+                        fixedOrSingle = template.merchantValue,
+                        startMarker = template.merchantStart,
+                        endMarker = template.merchantEnd,
+                        fallback = fallbackMerchant
+                    ).ifBlank { fallbackMerchant }
+                }
+                "QUANTITY" -> {
+                    val q = extractTextField(
+                        source = workingText,
+                        mode = template.quantityMode,
+                        fixedOrSingle = template.quantityValue,
+                        startMarker = template.quantityStart,
+                        endMarker = template.quantityEnd,
+                        fallback = ""
+                    )
+                    if (q.isNotBlank()) {
+                        totalQuantity = q
+                    }
+                }
+            }
+        }
+
+        if (amount <= 0L && itemsArr.length() > 0) {
+            var sum = 0L
+            for (idx in 0 until itemsArr.length()) {
+                sum += itemsArr.optJSONObject(idx)?.optLong("amount", 0L) ?: 0L
+            }
+            amount = sum
+        }
+
+        if (totalQuantity.isBlank() && itemsArr.length() > 0) {
+            totalQuantity = "${itemsArr.length()}개"
+        }
+
+        val ignCheck = evaluateFilterDecision(context, rawCombined)
+        val canSave = (ignCheck != FilterDecision.IGNORE) && amount > 0L
+
+        return TemplatePreviewResult(
+            cleanedText = cleanedText,
+            remainingTextAfterItems = workingText,
+            parsed = ParsedEntry(
+                shouldSave = canSave,
+                type = resolvedType,
+                category = resolvedCategory,
+                merchant = merchant,
+                fromAccount = fromAccount,
+                toAccount = toAccount,
+                balanceInfo = "",
+                itemSummary = itemSummary,
+                totalQuantity = totalQuantity,
+                amount = amount,
+                cleanRawText = cleanedText,
+                itemsJson = itemsArr.toString()
+            )
         )
     }
 
@@ -592,7 +673,7 @@ object NotificationParser {
 
     private fun extractFirstNumber(text: String): Long {
         val currencyMatches = Regex(
-            "(?i)(?:₩|\\$|USD|JPY|EUR|GBP)?\\s*([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\\.[0-9]+)?\\s*(?:원|KRW|USD|JPY|EUR|GBP)|(?:₩|\\$|USD|JPY|EUR|GBP)\\s*([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\\.[0-9]+)?"
+            "(?i)(?:₩|\\$\vert{}USD\vert{}JPY\vert{}EUR\vert{}GBP)?\\s*([0-9]{1,3}(?:,[0-9]{3})+\vert{}[0-9]+)(?:\\.[0-9]+)?\\s*(?:원\vert{}KRW\vert{}USD\vert{}JPY\vert{}EUR\vert{}GBP)\vert{}(?:₩\vert{}\\$|USD|JPY|EUR|GBP)\\s*([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\\.[0-9]+)?"
         ).findAll(text)
 
         for (m in currencyMatches) {
@@ -617,7 +698,7 @@ object NotificationParser {
 
     private fun extractLastNumber(text: String): Long {
         val currencyMatches = Regex(
-            "(?i)(?:₩|\\$|USD|JPY|EUR|GBP)?\\s*([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\\.[0-9]+)?\\s*(?:원|KRW|USD|JPY|EUR|GBP)|(?:₩|\\$|USD|JPY|EUR|GBP)\\s*([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\\.[0-9]+)?"
+            "(?i)(?:₩|\\$\vert{}USD\vert{}JPY\vert{}EUR\vert{}GBP)?\\s*([0-9]{1,3}(?:,[0-9]{3})+\vert{}[0-9]+)(?:\\.[0-9]+)?\\s*(?:원\vert{}KRW\vert{}USD\vert{}JPY\vert{}EUR\vert{}GBP)\vert{}(?:₩\vert{}\\$|USD|JPY|EUR|GBP)\\s*([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\\.[0-9]+)?"
         ).findAll(text).toList()
 
         for (m in currencyMatches.asReversed()) {
