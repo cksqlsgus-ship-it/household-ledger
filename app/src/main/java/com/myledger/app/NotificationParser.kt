@@ -247,7 +247,7 @@ object NotificationParser {
         var itemsArr = JSONArray()
         var itemSummary = ""
         var totalQuantity = ""
-        var merchant = fallbackMerchant
+        var merchant = ""
         var fromAccount = ""
         var toAccount = ""
         var amount = 0L
@@ -332,7 +332,8 @@ object NotificationParser {
                         mode = template.amountMode,
                         fixedOrMarker = template.amountValue,
                         startMarker = template.amountStart,
-                        endMarker = template.amountEnd
+                        endMarker = template.amountEnd,
+                        fullSourceFallback = cleanedText
                     )
                 }
                 "FROM_ACCOUNT" -> {
@@ -362,8 +363,8 @@ object NotificationParser {
                         fixedOrSingle = template.merchantValue,
                         startMarker = template.merchantStart,
                         endMarker = template.merchantEnd,
-                        fallback = fallbackMerchant
-                    ).ifBlank { fallbackMerchant }
+                        fallback = if (template.merchantMode.trim().uppercase(Locale.KOREA) == "AUTO") fallbackMerchant else ""
+                    )
                 }
                 "QUANTITY" -> {
                     val q = extractTextField(
@@ -379,6 +380,10 @@ object NotificationParser {
                     }
                 }
             }
+        }
+
+        if (merchant.isBlank()) {
+            merchant = fallbackMerchant
         }
 
         if (amount <= 0L && itemsArr.length() > 0) {
@@ -435,7 +440,7 @@ object NotificationParser {
         val currentBlock = mutableListOf<String>()
 
         for (line in lines) {
-            if (line == "결제 정보" || line == "상품 가격" || line.startsWith("할인금액") || line.startsWith("배송비")) {
+            if (line == "결제 정보" || line == "상품 가격" || line.startsWith("할인금액") || line.startsWith("배송비") || line.startsWith("총 결제금액")) {
                 if (currentBlock.isNotEmpty()) {
                     blocks.add(currentBlock.toList())
                     currentBlock.clear()
@@ -466,7 +471,7 @@ object NotificationParser {
                 l != qtyLine &&
                     !moneyLines.contains(l) &&
                     !l.endsWith("(주)") &&
-                    !listOf("쿠팡가", "수량", "구매금액", "판매자").contains(l)
+                    !listOf("쿠팡가", "수량", "구매금액", "판매자", "구매 상세내역").contains(l)
             }
             val itemName = nameCandidates.firstOrNull() ?: continue
 
@@ -594,7 +599,7 @@ object NotificationParser {
             "BETWEEN" -> {
                 val s = startMarker.trim()
                 val e = endMarker.trim()
-                val extracted = sliceBetween(source, s, e)
+                val extracted = sliceBetweenMultiline(source, s, e)
                 extracted.ifEmpty { fallback }
             }
             else -> fallback
@@ -606,24 +611,27 @@ object NotificationParser {
         mode: String,
         fixedOrMarker: String,
         startMarker: String,
-        endMarker: String
+        endMarker: String,
+        fullSourceFallback: String
     ): Long {
         val cleanMode = mode.trim().uppercase(Locale.KOREA)
         return when (cleanMode) {
             "FIXED" -> parseDigitsToLong(fixedOrMarker)
-            "LAST" -> extractLastNumber(source)
+            "LAST" -> extractLastNumber(source).let { if (it > 0L) it else extractLastNumber(fullSourceFallback) }
             "AFTER" -> {
                 val anchor = startMarker.trim().ifEmpty { fixedOrMarker.trim() }
-                val sliced = if (anchor.isNotEmpty()) sliceAfter(source, anchor) else source
+                val sliced = if (anchor.isNotEmpty()) sliceAfterMultiline(source, anchor).ifEmpty { sliceAfterMultiline(fullSourceFallback, anchor) } else source
                 extractFirstNumber(sliced.ifEmpty { source })
             }
             "BEFORE" -> {
                 val anchor = endMarker.trim().ifEmpty { fixedOrMarker.trim() }
-                val sliced = if (anchor.isNotEmpty()) sliceBefore(source, anchor) else source
+                val sliced = if (anchor.isNotEmpty()) sliceBeforeMultiline(source, anchor).ifEmpty { sliceBeforeMultiline(fullSourceFallback, anchor) } else source
                 extractLastNumber(sliced.ifEmpty { source })
             }
             "BETWEEN" -> {
-                val sliced = sliceBetween(source, startMarker.trim(), endMarker.trim())
+                val s = startMarker.trim()
+                val e = endMarker.trim()
+                val sliced = sliceBetweenMultiline(source, s, e).ifEmpty { sliceBetweenMultiline(fullSourceFallback, s, e) }
                 extractFirstNumber(sliced.ifEmpty { source })
             }
             else -> extractFirstNumber(source)
@@ -646,7 +654,19 @@ object NotificationParser {
             .trim()
     }
 
-    private fun sliceBetween(source: String, start: String, end: String): String {
+    private fun sliceAfterMultiline(source: String, start: String): String {
+        val idx = source.indexOf(start)
+        if (idx < 0) return ""
+        return source.substring(idx + start.length).trim()
+    }
+
+    private fun sliceBeforeMultiline(source: String, end: String): String {
+        val idx = source.indexOf(end)
+        if (idx < 0) return ""
+        return source.substring(0, idx).trim()
+    }
+
+    private fun sliceBetweenMultiline(source: String, start: String, end: String): String {
         val afterStart = if (start.isNotEmpty()) {
             val sIdx = source.indexOf(start)
             if (sIdx < 0) return ""
@@ -662,7 +682,7 @@ object NotificationParser {
             afterStart
         }
 
-        return beforeEnd.substringBefore("\n").trim()
+        return beforeEnd.trim()
     }
 
     private fun parseDigitsToLong(raw: String): Long {
