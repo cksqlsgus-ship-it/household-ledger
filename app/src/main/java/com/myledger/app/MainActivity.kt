@@ -527,6 +527,60 @@ class MainActivity : Activity() {
         activeAnalysisRightScrollView?.let { lastAnalysisRightScrollY = it.scrollY }
     }
 
+    private fun deleteIgnoredExistingRecords(): Int {
+        val rules = LedgerStorage.getAutoRules(this)
+        if (rules.isEmpty()) return 0
+
+        val ignoreGroups = mutableListOf<List<String>>()
+        for (rule in rules) {
+            val ignTokens = rule.ignoreKeywords.split(",", "\n", "|")
+                .map { it.trim().lowercase(Locale.KOREA) }
+                .filter { it.isNotEmpty() }
+            if (ignTokens.isNotEmpty()) {
+                ignoreGroups.add(ignTokens)
+            }
+            if (rule.action == "ignore" || rule.action == "delete") {
+                val delTokens = rule.keyword.split(",", "\n", "|")
+                    .map { it.trim().lowercase(Locale.KOREA) }
+                    .filter { it.isNotEmpty() }
+                if (delTokens.isNotEmpty()) {
+                    ignoreGroups.add(delTokens)
+                }
+            }
+        }
+        if (ignoreGroups.isEmpty()) return 0
+
+        val allRecords = LedgerStorage.getRecords(this)
+        val idsToDelete = mutableListOf<String>()
+
+        for (i in 0 until allRecords.length()) {
+            val obj = allRecords.optJSONObject(i) ?: continue
+            val recordId = obj.optString("id", "").trim()
+            if (recordId.isEmpty()) continue
+
+            val hay = listOf(
+                obj.optString("merchant", ""),
+                obj.optString("desc", ""),
+                obj.optString("fromAccount", ""),
+                obj.optString("toAccount", ""),
+                obj.optString("item", ""),
+                obj.optString("raw", "")
+            ).joinToString("\n").lowercase(Locale.KOREA)
+
+            if (hay.isBlank()) continue
+
+            val matchedIgnore = ignoreGroups.any { tokens -> tokens.all { tok -> hay.contains(tok) } }
+            if (matchedIgnore) {
+                idsToDelete.add(recordId)
+            }
+        }
+
+        for (id in idsToDelete) {
+            LedgerStorage.deleteRecordById(this, id)
+        }
+        return idsToDelete.size
+    }
+
     private fun applyAndModeRulesToExistingRecords(): Int {
         val rules = LedgerStorage.getAutoRules(this)
         if (rules.isEmpty()) return 0
@@ -3197,12 +3251,13 @@ class MainActivity : Activity() {
             }
             applyRow.addView(makePillButton(isDark, "바뀐 규칙 적용 (보류함 + 기존 내역)") {
                 val (promoted, ignored) = LedgerStorage.reprocessUnmatchedAlerts(this)
+                val deletedIgnored = deleteIgnoredExistingRecords()
                 val existingChanged = applyAndModeRulesToExistingRecords()
                 val tplUpdated = applyTemplatesToExistingRecords()
                 refreshUI()
                 Toast.makeText(
                     this,
-                    "보류함 기록 ${promoted}건 / 무시 ${ignored}건 / 분류 ${existingChanged}건 / 양식 반영 ${tplUpdated}건",
+                    "보류함 기록 ${promoted}건 / 무시삭제 ${deletedIgnored}건 / 분류 ${existingChanged}건 / 양식 반영 ${tplUpdated}건",
                     Toast.LENGTH_LONG
                 ).show()
             })
