@@ -219,14 +219,62 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun loadAllInstalledApps(): List<InstalledAppEntry> {
+    private fun isStockOrSystemApp(packageName: String, label: String): Boolean {
+        val pkgLower = packageName.lowercase(Locale.ROOT)
+        val labelLower = label.lowercase(Locale.KOREA)
+
+        val systemPrefixes = listOf(
+            "android",
+            "com.android.",
+            "com.google.android.",
+            "com.sec.android.",
+            "com.samsung.android.",
+            "com.samsung.",
+            "com.qualcomm.",
+            "com.mediatek.",
+            "com.miui.",
+            "com.huawei.",
+            "com.oneplus.",
+            "com.oppo.",
+            "com.vivo.",
+            "com.lge.",
+            "com.motorola."
+        )
+        if (systemPrefixes.any { pkgLower == it || pkgLower.startsWith(it) }) {
+            return true
+        }
+
+        val stockKeywords = listOf(
+            "카메라", "camera",
+            "갤러리", "gallery",
+            "시계", "clock",
+            "계산기", "calculator",
+            "연락처", "contacts",
+            "전화", "phone", "dialer",
+            "메시지", "messages",
+            "설정", "settings",
+            "파일", "my files", "내 파일",
+            "ai비전", "ai vision", "bixby", "빅스비",
+            "음성 녹음", "recorder",
+            "라디오", "radio",
+            "날씨", "weather",
+            "달력", "calendar"
+        )
+        return stockKeywords.any { labelLower.contains(it) }
+    }
+
+    private fun loadUserApps(includeStockIfSearching: Boolean): List<InstalledAppEntry> {
         val pm = packageManager
-        val rawList = try {
+        val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+
+        val launcherActivities = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0))
+                pm.queryIntentActivities(mainIntent, PackageManager.ResolveInfoFlags.of(0))
             } else {
                 @Suppress("DEPRECATION")
-                pm.getInstalledApplications(0)
+                pm.queryIntentActivities(mainIntent, 0)
             }
         } catch (_: Exception) {
             emptyList()
@@ -234,24 +282,40 @@ class MainActivity : Activity() {
 
         val seen = mutableSetOf<String>()
         val result = mutableListOf<InstalledAppEntry>()
-        for (appInfo in rawList) {
-            val pkg = appInfo.packageName
-            if (pkg.isBlank() || !seen.add(pkg)) continue
+        val allowedSet = getAllowedPackages().toSet()
+
+        for (info in launcherActivities) {
+            val pkg = info.activityInfo?.packageName.orEmpty()
+            if (pkg.isBlank() || pkg == packageName || !seen.add(pkg)) continue
+
             val label = try {
-                pm.getApplicationLabel(appInfo).toString().trim()
+                info.loadLabel(pm).toString().trim().ifEmpty {
+                    pm.getApplicationLabel(info.activityInfo.applicationInfo).toString().trim()
+                }
             } catch (_: Exception) {
                 pkg
+            }.ifEmpty { pkg }
+
+            val isStock = isStockOrSystemApp(pkg, label)
+            if (isStock && !includeStockIfSearching && !allowedSet.contains(pkg)) {
+                continue
             }
+
             val icon = try {
-                pm.getApplicationIcon(appInfo)
+                info.loadIcon(pm)
             } catch (_: Exception) {
-                null
+                try {
+                    pm.getApplicationIcon(pkg)
+                } catch (_: Exception) {
+                    null
+                }
             }
-            result.add(InstalledAppEntry(label.ifEmpty { pkg }, pkg, icon))
+
+            result.add(InstalledAppEntry(label, pkg, icon))
         }
 
         return result.sortedWith(
-            compareBy<InstalledAppEntry> { !getAllowedPackages().contains(it.packageName) }
+            compareBy<InstalledAppEntry> { !allowedSet.contains(it.packageName) }
                 .thenBy { it.label.lowercase(Locale.KOREA) }
         )
     }
@@ -264,7 +328,6 @@ class MainActivity : Activity() {
         val dividerColor = if (isDark) Color.parseColor("#2C2C2E") else Color.parseColor("#E5E5EA")
 
         val selectedSet = getAllowedPackages().toMutableSet()
-        val allApps = loadAllInstalledApps()
 
         val outerBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -272,14 +335,14 @@ class MainActivity : Activity() {
         }
 
         outerBox.addView(TextView(this).apply {
-            text = "기록할 앱의 스위치를 켜주세요. (하나도 안 켜면 모든 앱 검사)"
+            text = "기록할 앱의 스위치를 켜주세요. (기본 앱은 자동 제외 · 하나도 안 켜면 전체 검사)"
             textSize = sp(12f)
             setTextColor(textSecondary)
             setPadding(dp(2), 0, dp(2), dp(8))
         })
 
         val searchEdit = EditText(this).apply {
-            hint = "앱 이름으로 검색 (예: 토스, 국민, 카카오, 메일)"
+            hint = "앱 이름 검색 (예: 카카오톡, 토스, 이메일)"
             textSize = sp(14f)
             isSingleLine = true
             styleDialogEditText(this, isDark)
@@ -305,10 +368,14 @@ class MainActivity : Activity() {
         fun renderFilteredApps(keyword: String) {
             listHost.removeAllViews()
             val q = keyword.trim().lowercase(Locale.KOREA)
+            val baseApps = loadUserApps(includeStockIfSearching = q.isNotEmpty())
             val filtered = if (q.isEmpty()) {
-                allApps
+                baseApps
             } else {
-                allApps.filter { it.label.lowercase(Locale.KOREA).contains(q) }
+                baseApps.filter {
+                    it.label.lowercase(Locale.KOREA).contains(q) ||
+                        it.packageName.lowercase(Locale.ROOT).contains(q)
+                }
             }
 
             if (filtered.isEmpty()) {
@@ -5017,6 +5084,7 @@ class MainActivity : Activity() {
                     2 -> "trn"
                     else -> "exp"
                 }
+                var newCat = catSpinner.selectedItem.toString()
                 val newFrom = fromEdit.text.toString().trim()
                 val newTo = toEdit.text.toString().trim()
                 var newMerchant = merchantEdit.text.toString().trim().ifEmpty { oldMerchant }
@@ -5036,10 +5104,8 @@ class MainActivity : Activity() {
                     }
                 }
 
-                val newCat = if (collectedItems.isNotEmpty()) {
-                    collectedItems.map { it.category }.distinct().joinToString("·")
-                } else {
-                    catSpinner.selectedItem.toString()
+                if (collectedItems.isNotEmpty()) {
+                    newCat = collectedItems.map { it.category }.distinct().joinToString("·")
                 }
 
                 val newItemsJson = serializeSubItems(collectedItems)
