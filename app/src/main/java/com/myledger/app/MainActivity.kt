@@ -531,25 +531,6 @@ class MainActivity : Activity() {
         val rules = LedgerStorage.getAutoRules(this)
         if (rules.isEmpty()) return 0
 
-        val ignoreGroups = mutableListOf<List<String>>()
-        for (rule in rules) {
-            val ignTokens = rule.ignoreKeywords.split(",", "\n", "|")
-                .map { it.trim().lowercase(Locale.KOREA) }
-                .filter { it.isNotEmpty() }
-            if (ignTokens.isNotEmpty()) {
-                ignoreGroups.add(ignTokens)
-            }
-            if (rule.action == "ignore" || rule.action == "delete") {
-                val delTokens = rule.keyword.split(",", "\n", "|")
-                    .map { it.trim().lowercase(Locale.KOREA) }
-                    .filter { it.isNotEmpty() }
-                if (delTokens.isNotEmpty()) {
-                    ignoreGroups.add(delTokens)
-                }
-            }
-        }
-        if (ignoreGroups.isEmpty()) return 0
-
         val allRecords = LedgerStorage.getRecords(this)
         val idsToDelete = mutableListOf<String>()
 
@@ -569,8 +550,8 @@ class MainActivity : Activity() {
 
             if (hay.isBlank()) continue
 
-            val matchedIgnore = ignoreGroups.any { tokens -> tokens.all { tok -> hay.contains(tok) } }
-            if (matchedIgnore) {
+            val decision = NotificationParser.evaluateFilterDecision(this, hay)
+            if (decision == FilterDecision.IGNORE) {
                 idsToDelete.add(recordId)
             }
         }
@@ -3159,7 +3140,7 @@ class MainActivity : Activity() {
             setTypeface(null, Typeface.BOLD)
         })
         rulesTitleCol.addView(TextView(this).apply {
-            text = "카드 내 단어 모두 일치 시 작동 · 둘 다 없으면 보류함 이동"
+            text = "고른 동작(통과/무시)이 우선 적용됨 · 미일치 시 보류함 이동"
             setTextColor(textSecondary)
             textSize = sp(12f)
             setPadding(0, dp(3), 0, 0)
@@ -3178,10 +3159,10 @@ class MainActivity : Activity() {
             }
             for (rule in rules) {
                 val badgeLabel = when (rule.action) {
-                    "pass" -> "✓ 통과"
-                    "ignore", "delete" -> "🚫 무시"
-                    "transfer" -> "⇄ 이체"
-                    else -> rule.category
+                    "pass" -> "✓ 통과 우선"
+                    "ignore", "delete" -> "🚫 무시 우선"
+                    "transfer" -> "⇄ 이체(통과 우선)"
+                    else -> "${rule.category}(통과 우선)"
                 }
                 val badgeColor = when (rule.action) {
                     "pass" -> Color.parseColor("#6495ED")
@@ -3215,7 +3196,7 @@ class MainActivity : Activity() {
                     setPadding(0, 0, dp(8), 0)
                 })
                 topLine.addView(TextView(this).apply {
-                    text = if (rule.keyword.isNotBlank()) "모두 포함: \"${rule.keyword}\"" else "무시 전용 규칙"
+                    text = if (rule.keyword.isNotBlank()) "포함: \"${rule.keyword}\"" else "무시 전용 규칙"
                     setTextColor(textPrimary)
                     textSize = sp(13f)
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -3234,7 +3215,7 @@ class MainActivity : Activity() {
 
                 if (rule.ignoreKeywords.isNotBlank()) {
                     rCard.addView(TextView(this).apply {
-                        text = "무시(모두 포함 시): \"${rule.ignoreKeywords}\""
+                        text = "무시: \"${rule.ignoreKeywords}\""
                         setTextColor(Color.parseColor("#E56B6F"))
                         textSize = sp(11.5f)
                         setPadding(0, dp(3), 0, 0)
@@ -3610,7 +3591,7 @@ class MainActivity : Activity() {
         }
 
         box.addView(TextView(this).apply {
-            text = "실행할 동작"
+            text = "실행할 동작 (선택한 쪽이 우선 적용됨)"
             textSize = sp(12f)
             setTextColor(labelColor)
             setTypeface(null, Typeface.BOLD)
@@ -3619,10 +3600,10 @@ class MainActivity : Activity() {
 
         val actionCodes = listOf("pass", "ignore", "transfer", "category")
         val actionLabels = listOf(
-            "✓ 통과 (적힌 단어가 모두 보이면 기록)",
-            "🚫 무시 (적힌 단어가 모두 보이면 기록 안 함)",
-            "⇄ 내 통장간 이동 (이체로 자동 분류 및 통과)",
-            "🏷️ 특정 카테고리로 자동 분류 및 통과"
+            "✓ 통과 (통과 우선 · 무시 단어가 있어도 포함 단어 일치 시 기록)",
+            "🚫 무시 (무시 우선 · 포함 단어가 있어도 무시 단어 일치 시 차단)",
+            "⇄ 내 통장간 이동 (통과 우선 · 이체로 자동 분류 및 기록)",
+            "🏷️ 특정 카테고리로 자동 분류 (통과 우선 · 지정 카테고리 기록)"
         )
         val normalizedAction = when (existing?.action) {
             "delete", "ignore" -> "ignore"
@@ -3635,7 +3616,7 @@ class MainActivity : Activity() {
         box.addView(actionSpinner)
 
         box.addView(TextView(this).apply {
-            text = "모두 포함될 단어 (쉼표로 구분 · 전부 있어야 작동)"
+            text = "통과 / 분류할 포함 단어 (쉼표로 구분 · 모두 있어야 일치)"
             textSize = sp(12f)
             setTextColor(labelColor)
             setTypeface(null, Typeface.BOLD)
@@ -3643,14 +3624,14 @@ class MainActivity : Activity() {
         })
         val keywordEdit = EditText(this).apply {
             setText(existing?.keyword ?: "")
-            hint = "예: 쿠팡, 결제 (둘 다 있어야 통과/분류)"
+            hint = "예: 쿠팡, 결제"
             textSize = sp(14f)
             styleDialogEditText(this, isDark)
         }
         box.addView(keywordEdit)
 
         box.addView(TextView(this).apply {
-            text = "무시할 단어 (적힌 단어가 모두 보이면 무시 · 쉼표로 구분)"
+            text = "무시할 단어 (쉼표로 구분 · 모두 있어야 일치)"
             textSize = sp(12f)
             setTextColor(Color.parseColor("#E56B6F"))
             setTypeface(null, Typeface.BOLD)
@@ -3658,7 +3639,7 @@ class MainActivity : Activity() {
         })
         val ignoreEdit = EditText(this).apply {
             setText(existing?.ignoreKeywords ?: "")
-            hint = "예: 쿠팡, 광고 (둘 다 있어야 무시)"
+            hint = "예: 쿠팡, 이지페이"
             textSize = sp(14f)
             styleDialogEditText(this, isDark)
         }
@@ -3706,7 +3687,7 @@ class MainActivity : Activity() {
                     LedgerStorage.updateAutoRule(this, existing.id, kw, ign, action, targetCat)
                 }
                 refreshUI()
-                Toast.makeText(this, "규칙이 저장되었습니다. '바뀐 규칙 적용'을 누르면 보류함에도 즉시 반영됩니다.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "규칙이 저장되었습니다. '바뀐 규칙 적용'을 누르면 즉시 반영됩니다.", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("취소", null)
             .show()
