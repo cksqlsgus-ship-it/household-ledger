@@ -7,6 +7,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
@@ -42,6 +43,8 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQ_PICK_IMAGE = 1001
+        private const val PREF_ALLOWED_APPS = "ledger_allowed_apps_prefs"
+        private const val KEY_ALLOWED_PACKAGES = "allowed_packages_csv"
     }
 
     private data class ModeOption(
@@ -175,6 +178,153 @@ class MainActivity : Activity() {
         } else {
             super.onBackPressed()
         }
+    }
+
+    private fun getAllowedPackages(): List<String> {
+        val prefs = getSharedPreferences(PREF_ALLOWED_APPS, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_ALLOWED_PACKAGES, "").orEmpty()
+        return raw.split(",", "\n", "|")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+    }
+
+    private fun saveAllowedPackages(packages: List<String>) {
+        val cleaned = packages.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val prefs = getSharedPreferences(PREF_ALLOWED_APPS, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_ALLOWED_PACKAGES, cleaned.joinToString(",")).apply()
+    }
+
+    private fun resolveAppLabel(packageName: String): String {
+        return try {
+            val pm = packageManager
+            val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getApplicationInfo(packageName, 0)
+            }
+            pm.getApplicationLabel(appInfo).toString().ifBlank { packageName }
+        } catch (_: Exception) {
+            packageName
+        }
+    }
+
+    private fun showAllowedAppsDialog() {
+        val isDark = LedgerStorage.isDarkMode(this)
+        val labelColor = if (isDark) Color.parseColor("#E5E7EB") else Color.parseColor("#374151")
+        val secColor = if (isDark) Color.parseColor("#98989D") else Color.parseColor("#6B7280")
+
+        val currentList = getAllowedPackages().toMutableList()
+
+        val scroll = ScrollView(this)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(14), dp(18), dp(10))
+        }
+
+        box.addView(TextView(this).apply {
+            text = "여기에 등록된 앱에서 온 알림만 기록합니다.\n비워두면 모든 앱에서 온 알림을 검사합니다."
+            textSize = sp(12f)
+            setTextColor(secColor)
+            setPadding(0, 0, 0, dp(8))
+        })
+
+        box.addView(TextView(this).apply {
+            text = "허용 앱 패키지명 (쉼표 또는 줄바꿈으로 구분)"
+            textSize = sp(12f)
+            setTextColor(labelColor)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(4))
+        })
+
+        val pkgEdit = EditText(this).apply {
+            setText(currentList.joinToString("\n"))
+            hint = "예: com.viva.republica"
+            textSize = sp(13.5f)
+            minLines = 3
+            styleDialogEditText(this, isDark)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+        box.addView(pkgEdit)
+
+        val pickInstalledBtn = makePillButton(isDark, "설치된 앱 목록에서 고르기") {
+            showInstalledAppsPickerDialog(pkgEdit)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(4) }
+        }
+        box.addView(pickInstalledBtn)
+
+        scroll.addView(box)
+
+        AlertDialog.Builder(this, getDialogTheme(isDark))
+            .setTitle("허용할 앱 설정")
+            .setView(scroll)
+            .setPositiveButton("저장") { _, _ ->
+                val parsed = pkgEdit.text.toString()
+                    .split(",", "\n", "|")
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                saveAllowedPackages(parsed)
+                refreshUI()
+                Toast.makeText(this, "허용 앱 ${parsed.size}개가 저장되었습니다.", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("전체 비우기") { _, _ ->
+                saveAllowedPackages(emptyList())
+                refreshUI()
+                Toast.makeText(this, "허용 앱 제한을 해제했습니다.", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("취소", null)
+            .show()
+    }
+
+    private fun showInstalledAppsPickerDialog(targetEdit: EditText) {
+        val isDark = LedgerStorage.isDarkMode(this)
+        val pm = packageManager
+        val apps = try {
+            val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getInstalledApplications(0)
+            }
+            list.filter { pm.getLaunchIntentForPackage(it.packageName) != null }
+                .map { pm.getApplicationLabel(it).toString() to it.packageName }
+                .sortedBy { it.first.lowercase(Locale.KOREA) }
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+        if (apps.isEmpty()) {
+            Toast.makeText(this, "불러올 수 있는 앱 목록이 없습니다.", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val labels = apps.map { "${it.first}\n(${it.second})" }.toTypedArray()
+        val existingSet = targetEdit.text.toString()
+            .split(",", "\n", "|")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toMutableSet()
+        val checked = BooleanArray(apps.size) { idx -> existingSet.contains(apps[idx].second) }
+
+        AlertDialog.Builder(this, getDialogTheme(isDark))
+            .setTitle("기록을 허용할 앱 선택")
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                val pkg = apps[which].second
+                if (isChecked) existingSet.add(pkg) else existingSet.remove(pkg)
+            }
+            .setPositiveButton("반영") { _, _ ->
+                targetEdit.setText(existingSet.joinToString("\n"))
+            }
+            .setNegativeButton("취소", null)
+            .show()
     }
 
     private fun isNotificationGranted(): Boolean {
@@ -2597,6 +2747,43 @@ class MainActivity : Activity() {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         })
         groupCard.addView(rowNotif)
+        groupCard.addView(makeDivider(isDark))
+
+        val allowedApps = getAllowedPackages()
+        val rowAllowedApps = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val allowedTextCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(10)
+            }
+        }
+        allowedTextCol.addView(TextView(this).apply {
+            text = "📱  허용할 앱만 골라 기록"
+            setTextColor(textPrimary)
+            textSize = sp(15f)
+            setTypeface(null, Typeface.BOLD)
+        })
+        val allowedSummary = if (allowedApps.isEmpty()) {
+            "전체 앱 검사 중 (등록된 허용 앱 없음)"
+        } else {
+            val names = allowedApps.take(3).map { resolveAppLabel(it) }
+            val extra = if (allowedApps.size > 3) " 외 ${allowedApps.size - 3}개" else ""
+            "허용 ${allowedApps.size}개: ${names.joinToString(", ")}$extra"
+        }
+        allowedTextCol.addView(TextView(this).apply {
+            text = allowedSummary
+            setTextColor(if (allowedApps.isNotEmpty()) Color.parseColor("#34D399") else textSecondary)
+            textSize = sp(12f)
+            setPadding(0, dp(3), 0, 0)
+        })
+        rowAllowedApps.addView(allowedTextCol)
+        rowAllowedApps.addView(makePillButton(isDark, "허용 앱 관리", isActive = allowedApps.isNotEmpty()) {
+            showAllowedAppsDialog()
+        })
+        groupCard.addView(rowAllowedApps)
         groupCard.addView(makeDivider(isDark))
 
         val savedEmail = LedgerStorage.getEmailAddress(this)
