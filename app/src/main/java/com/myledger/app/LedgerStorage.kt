@@ -1,65 +1,29 @@
 package com.myledger.app
 
 import android.content.Context
-import android.graphics.Bitmap
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
-import java.io.FileOutputStream
-import java.text.NumberFormat
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
-
-data class FixedExpenseItem(
-    val id: String,
-    val title: String,
-    val startDay: Int,
-    val endDay: Int,
-    val amount: Long,
-    val keyword: String
-)
 
 data class AutoRule(
     val id: String,
     val keyword: String,
-    val ignoreKeywords: String = "",
+    val ignoreKeywords: String,
     val action: String,
     val category: String
-)
-
-data class UnmatchedAlertItem(
-    val id: String,
-    val packageName: String,
-    val title: String,
-    val body: String,
-    val timestamp: Long
-)
-
-data class AccountItem(
-    val id: String,
-    val name: String,
-    val institution: String,
-    val initialBalance: Long,
-    val keywords: String,
-    val autoTransferNote: String = ""
-)
-
-data class AccountFlowSummary(
-    val balance: Long,
-    val inflow: Long,
-    val outflow: Long,
-    val matchedRecords: List<JSONObject>
 )
 
 data class ParserTemplate(
     val id: String,
     val name: String,
-    val includeWords: String = "",
-    val excludeWords: String = "",
-    val actionType: String = "exp",
-    val category: String = "기타",
-    val multiItemEnabled: Boolean = false,
+    val includeWords: String,
+    val excludeWords: String,
+    val actionType: String,
+    val category: String,
+    val multiItemEnabled: Boolean = true,
     val multiItemBlockEnd: String = "판매자",
     val excludeExtractedItems: Boolean = true,
     val extractionOrder: String = "ITEMS,AMOUNT,FROM_ACCOUNT,TO_ACCOUNT,MERCHANT,QUANTITY",
@@ -89,32 +53,73 @@ data class ParserTemplate(
     val quantityEnd: String = ""
 )
 
-object LedgerStorage {
+data class UnmatchedAlertItem(
+    val id: String,
+    val packageName: String,
+    val title: String,
+    val body: String,
+    val timestamp: Long
+)
 
-    private const val PREFS_NAME = "my_ledger_prefs"
+data class IgnoredAlertItem(
+    val id: String,
+    val packageName: String,
+    val title: String,
+    val body: String,
+    val timestamp: Long
+)
+
+data class AccountItem(
+    val id: String,
+    val name: String,
+    val institution: String,
+    val initialBalance: Long,
+    val keywords: String,
+    val autoTransferNote: String
+)
+
+data class AccountFlowSummary(
+    val balance: Long,
+    val inflow: Long,
+    val outflow: Long,
+    val matchedRecords: List<JSONObject>
+)
+
+data class FixedExpenseItem(
+    val id: String,
+    val title: String,
+    val startDay: Int,
+    val endDay: Int,
+    val amount: Long,
+    val keyword: String
+)
+
+object LedgerStorage {
+    private const val PREF_NAME = "my_ledger_prefs"
     private const val KEY_RECORDS = "records_json"
     private const val KEY_DARK_MODE = "dark_mode"
     private const val KEY_FONT_SCALE = "font_scale"
     private const val KEY_SEARCH_HISTORY = "search_history_json"
     private const val KEY_AUTO_RULES = "auto_rules_json"
-    private const val KEY_UNMATCHED_ALERTS = "unmatched_alerts_json"
-    private const val KEY_FIXED_EXPENSES = "fixed_expenses_json"
-    private const val KEY_ACCOUNTS = "accounts_json"
     private const val KEY_PARSER_TEMPLATES = "parser_templates_json"
+    private const val KEY_UNMATCHED_ALERTS = "unmatched_alerts_json"
+    private const val KEY_IGNORED_ALERTS = "ignored_alerts_json"
+    private const val KEY_ACCOUNTS = "accounts_json"
+    private const val KEY_FIXED_EXPENSES = "fixed_expenses_json"
     private const val KEY_EMAIL_PROVIDER = "email_provider"
-    private const val KEY_EMAIL_ADDR = "email_addr"
-    private const val KEY_EMAIL_PASS = "email_pass"
+    private const val KEY_EMAIL_ADDRESS = "email_address"
+    private const val KEY_EMAIL_PASSWORD = "email_password"
     private const val KEY_EMAIL_PERIOD_START = "email_period_start"
     private const val KEY_EMAIL_PERIOD_END = "email_period_end"
 
     private fun prefs(context: Context) =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
 
     fun isDarkMode(context: Context): Boolean =
         prefs(context).getBoolean(KEY_DARK_MODE, true)
 
-    fun setDarkMode(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_DARK_MODE, enabled).apply()
+    fun setDarkMode(context: Context, dark: Boolean) {
+        prefs(context).edit().putBoolean(KEY_DARK_MODE, dark).apply()
     }
 
     fun getFontScale(context: Context): Float =
@@ -124,123 +129,103 @@ object LedgerStorage {
         prefs(context).edit().putFloat(KEY_FONT_SCALE, scale).apply()
     }
 
-    fun getUnmatchedAlerts(context: Context): List<UnmatchedAlertItem> {
-        val raw = prefs(context).getString(KEY_UNMATCHED_ALERTS, "[]") ?: "[]"
+    fun ensureDefaultRules(context: Context) {
+        val raw = prefs(context).getString(KEY_AUTO_RULES, null)
+        if (raw == null) {
+            val defaults = listOf(
+                AutoRule("default_ignore_ad", "", "광고", "ignore", "기타"),
+                AutoRule("default_transfer_lee", "이정현", "", "transfer", "이체/계좌이동"),
+                AutoRule("default_pass_pay", "결제", "", "pass", "기타")
+            )
+            saveAutoRules(context, defaults)
+        }
+    }
+
+    fun getAutoRules(context: Context): List<AutoRule> {
+        val raw = prefs(context).getString(KEY_AUTO_RULES, "[]") ?: "[]"
         return try {
             val arr = JSONArray(raw)
-            val list = mutableListOf<UnmatchedAlertItem>()
+            val list = mutableListOf<AutoRule>()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                list.add(
-                    UnmatchedAlertItem(
-                        id = obj.optString("id", ""),
-                        packageName = obj.optString("packageName", ""),
-                        title = obj.optString("title", ""),
-                        body = obj.optString("body", ""),
-                        timestamp = obj.optLong("timestamp", 0L)
-                    )
-                )
+                val id = obj.optString("id", "").ifEmpty { "rule_$i" }
+                val kw = obj.optString("keyword", "").trim()
+                val ign = obj.optString("ignoreKeywords", "").trim()
+                val action = obj.optString("action", "category")
+                val cat = obj.optString("category", "기타")
+                if (kw.isNotEmpty() || ign.isNotEmpty()) {
+                    list.add(AutoRule(id, kw, ign, action, cat))
+                }
             }
-            list.sortedByDescending { it.timestamp }
+            list
         } catch (_: Exception) {
             emptyList()
         }
     }
 
-    private fun saveUnmatchedAlerts(context: Context, items: List<UnmatchedAlertItem>) {
+    private fun saveAutoRules(context: Context, rules: List<AutoRule>) {
         val arr = JSONArray()
-        for (item in items.take(150)) {
+        for (r in rules) {
             arr.put(
                 JSONObject().apply {
-                    put("id", item.id)
-                    put("packageName", item.packageName)
-                    put("title", item.title)
-                    put("body", item.body)
-                    put("timestamp", item.timestamp)
+                    put("id", r.id)
+                    put("keyword", r.keyword)
+                    put("ignoreKeywords", r.ignoreKeywords)
+                    put("action", r.action)
+                    put("category", r.category)
                 }
             )
         }
-        prefs(context).edit().putString(KEY_UNMATCHED_ALERTS, arr.toString()).apply()
+        prefs(context).edit().putString(KEY_AUTO_RULES, arr.toString()).apply()
     }
 
-    fun addUnmatchedAlert(
+    fun addAutoRule(
         context: Context,
-        packageName: String,
-        title: String,
-        body: String,
-        timestamp: Long
+        keyword: String,
+        ignoreKeywords: String,
+        action: String,
+        category: String
     ) {
-        val current = getUnmatchedAlerts(context).toMutableList()
-        val isDup = current.any {
-            it.title == title && it.body == body && kotlin.math.abs(it.timestamp - timestamp) < 5000L
-        }
-        if (isDup) return
-
-        current.add(
+        val list = getAutoRules(context).toMutableList()
+        list.add(
             0,
-            UnmatchedAlertItem(
-                id = "${timestamp}_${(100..999).random()}",
-                packageName = packageName,
-                title = title,
-                body = body,
-                timestamp = timestamp
+            AutoRule(
+                id = "rule_${System.currentTimeMillis()}",
+                keyword = keyword.trim(),
+                ignoreKeywords = ignoreKeywords.trim(),
+                action = action,
+                category = category
             )
         )
-        saveUnmatchedAlerts(context, current)
+        saveAutoRules(context, list)
     }
 
-    fun removeUnmatchedAlert(context: Context, id: String) {
-        val updated = getUnmatchedAlerts(context).filterNot { it.id == id }
-        saveUnmatchedAlerts(context, updated)
-    }
-
-    fun clearUnmatchedAlerts(context: Context) {
-        saveUnmatchedAlerts(context, emptyList())
-    }
-
-    fun reprocessUnmatchedAlerts(context: Context): Pair<Int, Int> {
-        val current = getUnmatchedAlerts(context)
-        if (current.isEmpty()) return 0 to 0
-
-        val remaining = mutableListOf<UnmatchedAlertItem>()
-        var promotedCount = 0
-        var ignoredCount = 0
-
-        for (item in current) {
-            val combined = listOf(item.title, item.body).filter { it.isNotBlank() }.joinToString("\n")
-            when (NotificationParser.evaluateFilterDecision(context, combined)) {
-                FilterDecision.IGNORE -> ignoredCount++
-                FilterDecision.PASS -> {
-                    val parsed = NotificationParser.parse(context, item.title, item.body)
-                    if (parsed.shouldSave && parsed.amount > 0L) {
-                        addOrMergeRecord(
-                            context = context,
-                            type = parsed.type,
-                            category = parsed.category,
-                            merchant = parsed.merchant,
-                            fromAccount = parsed.fromAccount,
-                            toAccount = parsed.toAccount,
-                            balanceInfo = parsed.balanceInfo,
-                            item = parsed.itemSummary,
-                            quantity = parsed.totalQuantity,
-                            amount = parsed.amount,
-                            raw = parsed.cleanRawText,
-                            itemsJson = parsed.itemsJson,
-                            imagePath = "",
-                            auto = true,
-                            customTimestamp = if (item.timestamp > 0L) item.timestamp else System.currentTimeMillis()
-                        )
-                        promotedCount++
-                    } else {
-                        remaining.add(item)
-                    }
-                }
-                FilterDecision.UNMATCHED -> remaining.add(item)
+    fun updateAutoRule(
+        context: Context,
+        id: String,
+        keyword: String,
+        ignoreKeywords: String,
+        action: String,
+        category: String
+    ) {
+        val list = getAutoRules(context).map {
+            if (it.id == id) {
+                it.copy(
+                    keyword = keyword.trim(),
+                    ignoreKeywords = ignoreKeywords.trim(),
+                    action = action,
+                    category = category
+                )
+            } else {
+                it
             }
         }
+        saveAutoRules(context, list)
+    }
 
-        saveUnmatchedAlerts(context, remaining)
-        return promotedCount to ignoredCount
+    fun removeAutoRule(context: Context, id: String) {
+        val list = getAutoRules(context).filterNot { it.id == id }
+        saveAutoRules(context, list)
     }
 
     fun getParserTemplates(context: Context): List<ParserTemplate> {
@@ -252,13 +237,13 @@ object LedgerStorage {
                 val obj = arr.optJSONObject(i) ?: continue
                 list.add(
                     ParserTemplate(
-                        id = obj.optString("id", ""),
-                        name = obj.optString("name", ""),
+                        id = obj.optString("id", "tpl_$i"),
+                        name = obj.optString("name", "규칙 ${i + 1}"),
                         includeWords = obj.optString("includeWords", ""),
                         excludeWords = obj.optString("excludeWords", ""),
                         actionType = obj.optString("actionType", "exp"),
                         category = obj.optString("category", "기타"),
-                        multiItemEnabled = obj.optBoolean("multiItemEnabled", false),
+                        multiItemEnabled = obj.optBoolean("multiItemEnabled", true),
                         multiItemBlockEnd = obj.optString("multiItemBlockEnd", "판매자"),
                         excludeExtractedItems = obj.optBoolean("excludeExtractedItems", true),
                         extractionOrder = obj.optString(
@@ -298,9 +283,9 @@ object LedgerStorage {
         }
     }
 
-    private fun saveParserTemplates(context: Context, templates: List<ParserTemplate>) {
+    private fun saveParserTemplates(context: Context, list: List<ParserTemplate>) {
         val arr = JSONArray()
-        for (t in templates) {
+        for (t in list) {
             arr.put(
                 JSONObject().apply {
                     put("id", t.id)
@@ -343,27 +328,212 @@ object LedgerStorage {
         prefs(context).edit().putString(KEY_PARSER_TEMPLATES, arr.toString()).apply()
     }
 
-    fun addParserTemplate(context: Context, template: ParserTemplate) {
-        val cleanName = template.name.trim()
-        if (cleanName.isEmpty()) return
-        val current = getParserTemplates(context).toMutableList()
-        val id = if (template.id.isNotBlank()) template.id else "${System.currentTimeMillis()}_${(100..999).random()}"
-        current.add(template.copy(id = id, name = cleanName))
-        saveParserTemplates(context, current)
+    fun addParserTemplate(context: Context, tpl: ParserTemplate) {
+        val list = getParserTemplates(context).toMutableList()
+        val newId = if (tpl.id.isBlank()) "tpl_${System.currentTimeMillis()}" else tpl.id
+        list.add(0, tpl.copy(id = newId))
+        saveParserTemplates(context, list)
     }
 
-    fun updateParserTemplate(context: Context, template: ParserTemplate) {
-        val cleanName = template.name.trim()
-        if (cleanName.isEmpty()) return
-        val updated = getParserTemplates(context).map { item ->
-            if (item.id == template.id) template.copy(name = cleanName) else item
+    fun updateParserTemplate(context: Context, tpl: ParserTemplate) {
+        val list = getParserTemplates(context).map {
+            if (it.id == tpl.id) tpl else it
         }
-        saveParserTemplates(context, updated)
+        saveParserTemplates(context, list)
     }
 
     fun removeParserTemplate(context: Context, id: String) {
-        val updated = getParserTemplates(context).filterNot { it.id == id }
-        saveParserTemplates(context, updated)
+        val list = getParserTemplates(context).filterNot { it.id == id }
+        saveParserTemplates(context, list)
+    }
+
+    fun getUnmatchedAlerts(context: Context): List<UnmatchedAlertItem> {
+        val raw = prefs(context).getString(KEY_UNMATCHED_ALERTS, "[]") ?: "[]"
+        return try {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<UnmatchedAlertItem>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                list.add(
+                    UnmatchedAlertItem(
+                        id = obj.optString("id", "unm_$i"),
+                        packageName = obj.optString("packageName", ""),
+                        title = obj.optString("title", ""),
+                        body = obj.optString("body", ""),
+                        timestamp = obj.optLong("timestamp", 0L)
+                    )
+                )
+            }
+            list
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun saveUnmatchedAlerts(context: Context, list: List<UnmatchedAlertItem>) {
+        val arr = JSONArray()
+        for (item in list.take(100)) {
+            arr.put(
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("packageName", item.packageName)
+                    put("title", item.title)
+                    put("body", item.body)
+                    put("timestamp", item.timestamp)
+                }
+            )
+        }
+        prefs(context).edit().putString(KEY_UNMATCHED_ALERTS, arr.toString()).apply()
+    }
+
+    fun addUnmatchedAlert(context: Context, packageName: String, title: String, body: String, timestamp: Long) {
+        val cleanTitle = title.trim()
+        val cleanBody = body.trim()
+        if (cleanTitle.isEmpty() && cleanBody.isEmpty()) return
+        val current = getUnmatchedAlerts(context).toMutableList()
+        if (current.any { it.title == cleanTitle && it.body == cleanBody && kotlin.math.abs(it.timestamp - timestamp) < 5000L }) {
+            return
+        }
+        current.add(
+            0,
+            UnmatchedAlertItem(
+                id = "unm_${System.currentTimeMillis()}_${current.size}",
+                packageName = packageName,
+                title = cleanTitle,
+                body = cleanBody,
+                timestamp = timestamp
+            )
+        )
+        saveUnmatchedAlerts(context, current)
+    }
+
+    fun removeUnmatchedAlert(context: Context, id: String) {
+        val next = getUnmatchedAlerts(context).filterNot { it.id == id }
+        saveUnmatchedAlerts(context, next)
+    }
+
+    fun clearUnmatchedAlerts(context: Context) {
+        saveUnmatchedAlerts(context, emptyList())
+    }
+
+    fun getIgnoredAlerts(context: Context): List<IgnoredAlertItem> {
+        val raw = prefs(context).getString(KEY_IGNORED_ALERTS, "[]") ?: "[]"
+        return try {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<IgnoredAlertItem>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                list.add(
+                    IgnoredAlertItem(
+                        id = obj.optString("id", "ign_$i"),
+                        packageName = obj.optString("packageName", ""),
+                        title = obj.optString("title", ""),
+                        body = obj.optString("body", ""),
+                        timestamp = obj.optLong("timestamp", 0L)
+                    )
+                )
+            }
+            list
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun saveIgnoredAlerts(context: Context, list: List<IgnoredAlertItem>) {
+        val arr = JSONArray()
+        for (item in list.take(200)) {
+            arr.put(
+                JSONObject().apply {
+                    put("id", item.id)
+                    put("packageName", item.packageName)
+                    put("title", item.title)
+                    put("body", item.body)
+                    put("timestamp", item.timestamp)
+                }
+            )
+        }
+        prefs(context).edit().putString(KEY_IGNORED_ALERTS, arr.toString()).apply()
+    }
+
+    fun addIgnoredAlert(context: Context, packageName: String, title: String, body: String, timestamp: Long) {
+        val cleanTitle = title.trim()
+        val cleanBody = body.trim()
+        if (cleanTitle.isEmpty() && cleanBody.isEmpty()) return
+        val current = getIgnoredAlerts(context).toMutableList()
+        if (current.any { it.title == cleanTitle && it.body == cleanBody && kotlin.math.abs(it.timestamp - timestamp) < 5000L }) {
+            return
+        }
+        current.add(
+            0,
+            IgnoredAlertItem(
+                id = "ign_${System.currentTimeMillis()}_${current.size}",
+                packageName = packageName,
+                title = cleanTitle,
+                body = cleanBody,
+                timestamp = timestamp
+            )
+        )
+        saveIgnoredAlerts(context, current)
+    }
+
+    fun removeIgnoredAlert(context: Context, id: String) {
+        val next = getIgnoredAlerts(context).filterNot { it.id == id }
+        saveIgnoredAlerts(context, next)
+    }
+
+    fun clearIgnoredAlerts(context: Context) {
+        saveIgnoredAlerts(context, emptyList())
+    }
+
+    fun reprocessUnmatchedAlerts(context: Context): Pair<Int, Int> {
+        val current = getUnmatchedAlerts(context)
+        if (current.isEmpty()) return 0 to 0
+
+        var promoted = 0
+        var ignored = 0
+        val remaining = mutableListOf<UnmatchedAlertItem>()
+
+        for (item in current) {
+            val combined = listOf(item.title, item.body).filter { it.isNotBlank() }.joinToString("\n")
+            val decision = NotificationParser.evaluateFilterDecision(context, combined)
+            when (decision) {
+                FilterDecision.IGNORE -> {
+                    addIgnoredAlert(context, item.packageName, item.title, item.body, item.timestamp)
+                    ignored += 1
+                }
+                FilterDecision.PASS -> {
+                    val parsed = NotificationParser.parse(context, item.title, item.body)
+                    if (parsed.shouldSave && parsed.amount > 0L) {
+                        addOrMergeRecord(
+                            context = context,
+                            type = parsed.type,
+                            category = parsed.category,
+                            merchant = parsed.merchant,
+                            fromAccount = parsed.fromAccount,
+                            toAccount = parsed.toAccount,
+                            balanceInfo = parsed.balanceInfo,
+                            item = parsed.itemSummary,
+                            quantity = parsed.totalQuantity,
+                            amount = parsed.amount,
+                            raw = parsed.cleanRawText,
+                            itemsJson = parsed.itemsJson,
+                            imagePath = "",
+                            auto = true,
+                            customTimestamp = if (item.timestamp > 0L) item.timestamp else System.currentTimeMillis()
+                        )
+                        promoted += 1
+                    } else {
+                        remaining.add(item)
+                    }
+                }
+                FilterDecision.UNMATCHED -> {
+                    remaining.add(item)
+                }
+            }
+        }
+
+        saveUnmatchedAlerts(context, remaining)
+        return promoted to ignored
     }
 
     fun getAccounts(context: Context): List<AccountItem> {
@@ -375,8 +545,8 @@ object LedgerStorage {
                 val obj = arr.optJSONObject(i) ?: continue
                 list.add(
                     AccountItem(
-                        id = obj.optString("id", ""),
-                        name = obj.optString("name", ""),
+                        id = obj.optString("id", "acc_$i"),
+                        name = obj.optString("name", "통장"),
                         institution = obj.optString("institution", ""),
                         initialBalance = obj.optLong("initialBalance", 0L),
                         keywords = obj.optString("keywords", ""),
@@ -390,17 +560,17 @@ object LedgerStorage {
         }
     }
 
-    private fun saveAccounts(context: Context, items: List<AccountItem>) {
+    private fun saveAccounts(context: Context, list: List<AccountItem>) {
         val arr = JSONArray()
-        for (item in items) {
+        for (a in list) {
             arr.put(
                 JSONObject().apply {
-                    put("id", item.id)
-                    put("name", item.name)
-                    put("institution", item.institution)
-                    put("initialBalance", item.initialBalance)
-                    put("keywords", item.keywords)
-                    put("autoTransferNote", item.autoTransferNote)
+                    put("id", a.id)
+                    put("name", a.name)
+                    put("institution", a.institution)
+                    put("initialBalance", a.initialBalance)
+                    put("keywords", a.keywords)
+                    put("autoTransferNote", a.autoTransferNote)
                 }
             )
         }
@@ -413,24 +583,20 @@ object LedgerStorage {
         institution: String,
         initialBalance: Long,
         keywords: String,
-        autoTransferNote: String = ""
+        autoTransferNote: String
     ) {
-        val cleanName = name.trim()
-        if (cleanName.isEmpty()) return
-        val current = getAccounts(context).toMutableList()
-        val id = "${System.currentTimeMillis()}_${(100..999).random()}"
-        val kw = keywords.trim().ifEmpty { cleanName }
-        current.add(
+        val list = getAccounts(context).toMutableList()
+        list.add(
             AccountItem(
-                id = id,
-                name = cleanName,
+                id = "acc_${System.currentTimeMillis()}",
+                name = name.trim(),
                 institution = institution.trim(),
                 initialBalance = initialBalance,
-                keywords = kw,
+                keywords = keywords.trim(),
                 autoTransferNote = autoTransferNote.trim()
             )
         )
-        saveAccounts(context, current)
+        saveAccounts(context, list)
     }
 
     fun updateAccount(
@@ -440,47 +606,54 @@ object LedgerStorage {
         institution: String,
         initialBalance: Long,
         keywords: String,
-        autoTransferNote: String = ""
+        autoTransferNote: String
     ) {
-        val cleanName = name.trim()
-        if (cleanName.isEmpty()) return
-        val current = getAccounts(context).map { acc ->
-            if (acc.id == id) {
-                acc.copy(
-                    name = cleanName,
+        val list = getAccounts(context).map {
+            if (it.id == id) {
+                it.copy(
+                    name = name.trim(),
                     institution = institution.trim(),
                     initialBalance = initialBalance,
-                    keywords = keywords.trim().ifEmpty { cleanName },
+                    keywords = keywords.trim(),
                     autoTransferNote = autoTransferNote.trim()
                 )
             } else {
-                acc
+                it
             }
         }
-        saveAccounts(context, current)
+        saveAccounts(context, list)
     }
 
     fun removeAccount(context: Context, id: String) {
-        val updated = getAccounts(context).filterNot { it.id == id }
-        saveAccounts(context, updated)
+        val list = getAccounts(context).filterNot { it.id == id }
+        saveAccounts(context, list)
     }
 
-    private fun matchesAccount(account: AccountItem, text: String): Boolean {
-        if (text.isBlank()) return false
-        val lowerText = text.lowercase(Locale.KOREA)
-        val tokens = mutableListOf<String>()
-        if (account.name.isNotBlank()) tokens.add(account.name.trim().lowercase(Locale.KOREA))
-        if (account.institution.isNotBlank()) tokens.add(account.institution.trim().lowercase(Locale.KOREA))
-        account.keywords.split(",", "/", "|", " ")
-            .map { it.trim().lowercase(Locale.KOREA) }
-            .filter { it.length >= 2 }
-            .forEach { tokens.add(it) }
-        return tokens.distinct().any { lowerText.contains(it) }
+    private fun matchesWildcardToken(haystack: String, rawToken: String): Boolean {
+        val token = rawToken.trim().lowercase(Locale.KOREA)
+        if (token.isEmpty()) return false
+        if (!token.contains("*")) {
+            return haystack.contains(token)
+        }
+        val parts = token.split("*").filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return true
+        var pos = 0
+        for (part in parts) {
+            val found = haystack.indexOf(part, pos)
+            if (found < 0) return false
+            pos = found + part.length
+        }
+        return true
     }
 
     fun calculateAccountSummary(context: Context, account: AccountItem): AccountFlowSummary {
+        val kwList = (account.keywords + "," + account.name + "," + account.institution)
+            .split(",", "\n", "|")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+
         val records = getRecords(context)
-        var balance = account.initialBalance
         var inflow = 0L
         var outflow = 0L
         val matched = mutableListOf<JSONObject>()
@@ -489,49 +662,47 @@ object LedgerStorage {
             val obj = records.optJSONObject(i) ?: continue
             val type = obj.optString("type", "exp")
             val amount = obj.optLong("amount", 0L)
-            if (amount <= 0L) continue
-
+            val merchant = obj.optString("merchant", obj.optString("desc", ""))
             val fromAcc = obj.optString("fromAccount", "")
             val toAcc = obj.optString("toAccount", "")
-            val merchant = obj.optString("merchant", obj.optString("desc", ""))
             val raw = obj.optString("raw", "")
 
-            val isFromMatch = matchesAccount(account, "$fromAcc $raw") ||
-                (type == "trn" && merchant.substringBefore("→", "").let { matchesAccount(account, it) })
-            val isToMatch = matchesAccount(account, "$toAcc $raw") ||
-                (type == "trn" && merchant.substringAfter("→", "").let { matchesAccount(account, it) })
+            val fromHay = "$fromAcc $raw".lowercase(Locale.KOREA)
+            val toHay = "$toAcc $merchant $raw".lowercase(Locale.KOREA)
+            val anyHay = "$merchant $fromAcc $toAcc $raw".lowercase(Locale.KOREA)
+
+            val isFromMatch = kwList.any { matchesWildcardToken(fromHay, it) }
+            val isToMatch = kwList.any { matchesWildcardToken(toHay, it) }
+            val isAnyMatch = kwList.any { matchesWildcardToken(anyHay, it) }
+
+            if (!isFromMatch && !isToMatch && !isAnyMatch) continue
+
+            matched.add(obj)
 
             when (type) {
-                "inc" -> {
-                    if (isToMatch || matchesAccount(account, "$merchant $fromAcc $toAcc $raw")) {
-                        balance += amount
-                        inflow += amount
-                        matched.add(obj)
-                    }
-                }
+                "inc" -> inflow += amount
+                "exp" -> outflow += amount
                 "trn" -> {
-                    if (isToMatch && !isFromMatch) {
-                        balance += amount
+                    if (isFromMatch && !isToMatch) {
+                        outflow += amount
+                    } else if (isToMatch && !isFromMatch) {
                         inflow += amount
-                        matched.add(obj)
-                    } else if (isFromMatch && !isToMatch) {
-                        balance -= amount
-                        outflow += amount
-                        matched.add(obj)
                     } else if (isFromMatch && isToMatch) {
-                        matched.add(obj)
-                    }
-                }
-                else -> {
-                    if (isFromMatch || matchesAccount(account, "$merchant $fromAcc $toAcc $raw")) {
-                        balance -= amount
-                        outflow += amount
-                        matched.add(obj)
+                        val lowerFrom = fromAcc.lowercase(Locale.KOREA)
+                        val lowerTo = toAcc.lowercase(Locale.KOREA)
+                        val directFrom = kwList.any { matchesWildcardToken(lowerFrom, it) }
+                        val directTo = kwList.any { matchesWildcardToken(lowerTo, it) }
+                        if (directFrom && !directTo) {
+                            outflow += amount
+                        } else if (directTo && !directFrom) {
+                            inflow += amount
+                        }
                     }
                 }
             }
         }
 
+        val balance = account.initialBalance + inflow - outflow
         return AccountFlowSummary(
             balance = balance,
             inflow = inflow,
@@ -540,208 +711,32 @@ object LedgerStorage {
         )
     }
 
-    fun getRecords(context: Context): JSONArray {
-        val raw = prefs(context).getString(KEY_RECORDS, "[]") ?: "[]"
-        return try {
-            JSONArray(raw)
-        } catch (_: Exception) {
-            JSONArray()
-        }
-    }
-
-    private fun saveRecords(context: Context, arr: JSONArray) {
-        prefs(context).edit().putString(KEY_RECORDS, arr.toString()).apply()
-    }
-
-    fun addManualRecordWithDate(
-        context: Context,
-        type: String,
-        category: String,
-        merchant: String,
-        fromAccount: String,
-        toAccount: String,
-        item: String,
-        quantity: String,
-        amount: Long,
-        dateStr: String,
-        timestamp: Long,
-        itemsJson: String = "[]"
-    ) {
-        val current = getRecords(context)
-        val obj = JSONObject().apply {
-            put("id", "${timestamp}_${(100..999).random()}")
-            put("type", type)
-            put("category", category)
-            put("merchant", merchant)
-            put("desc", merchant)
-            put("fromAccount", fromAccount)
-            put("toAccount", toAccount)
-            put("balanceInfo", "")
-            put("item", item)
-            put("quantity", quantity)
-            put("amount", amount)
-            put("date", dateStr)
-            put("timestamp", timestamp)
-            put("raw", "")
-            put("itemsJson", itemsJson)
-            put("imagePath", "")
-            put("auto", false)
-        }
-        val updated = JSONArray().apply {
-            put(obj)
-            for (i in 0 until current.length()) {
-                put(current.getJSONObject(i))
-            }
-        }
-        saveRecords(context, updated)
-    }
-
-    fun addOrMergeRecord(
-        context: Context,
-        type: String,
-        category: String,
-        merchant: String,
-        fromAccount: String,
-        toAccount: String,
-        balanceInfo: String,
-        item: String,
-        quantity: String,
-        amount: Long,
-        raw: String,
-        itemsJson: String = "[]",
-        imagePath: String = "",
-        auto: Boolean = true,
-        customTimestamp: Long? = null
-    ) {
-        val ts = customTimestamp ?: System.currentTimeMillis()
-        val dateStr = SimpleDateFormat("MM/dd HH:mm", Locale.KOREA).format(Date(ts))
-        val current = getRecords(context)
-
-        for (i in 0 until current.length()) {
-            val existing = current.getJSONObject(i)
-            val exAmt = existing.optLong("amount", 0L)
-            val exTs = existing.optLong("timestamp", 0L)
-            val exMerchant = existing.optString("merchant", existing.optString("desc", ""))
-            if (exAmt == amount && kotlin.math.abs(ts - exTs) <= 12 * 3600 * 1000L) {
-                val m1 = exMerchant.replace(Regex("[^가-힣a-zA-Z0-9]"), "").lowercase(Locale.KOREA)
-                val m2 = merchant.replace(Regex("[^가-힣a-zA-Z0-9]"), "").lowercase(Locale.KOREA)
-                if (m1.isNotEmpty() && m2.isNotEmpty() && (m1.contains(m2) || m2.contains(m1))) {
-                    existing.put("type", type)
-                    existing.put("category", category)
-                    existing.put("merchant", merchant.ifEmpty { exMerchant })
-                    existing.put("desc", merchant.ifEmpty { exMerchant })
-                    if (fromAccount.isNotEmpty()) existing.put("fromAccount", fromAccount)
-                    if (toAccount.isNotEmpty()) existing.put("toAccount", toAccount)
-                    if (balanceInfo.isNotEmpty()) existing.put("balanceInfo", balanceInfo)
-                    if (item.isNotEmpty()) existing.put("item", item)
-                    if (quantity.isNotEmpty()) existing.put("quantity", quantity)
-                    if (raw.length > existing.optString("raw", "").length) existing.put("raw", raw)
-                    if (itemsJson.length > 2) existing.put("itemsJson", itemsJson)
-                    if (imagePath.isNotEmpty()) existing.put("imagePath", imagePath)
-                    saveRecords(context, current)
-                    return
-                }
-            }
-        }
-
-        val obj = JSONObject().apply {
-            put("id", "${ts}_${(100..999).random()}")
-            put("type", type)
-            put("category", category)
-            put("merchant", merchant)
-            put("desc", merchant)
-            put("fromAccount", fromAccount)
-            put("toAccount", toAccount)
-            put("balanceInfo", balanceInfo)
-            put("item", item)
-            put("quantity", quantity)
-            put("amount", amount)
-            put("date", dateStr)
-            put("timestamp", ts)
-            put("raw", raw)
-            put("itemsJson", itemsJson)
-            put("imagePath", imagePath)
-            put("auto", auto)
-        }
-        val updated = JSONArray().apply {
-            put(obj)
-            for (i in 0 until current.length()) {
-                put(current.getJSONObject(i))
-            }
-        }
-        saveRecords(context, updated)
-    }
-
-    fun updateRecord(
-        context: Context,
-        id: String,
-        type: String,
-        category: String,
-        merchant: String,
-        fromAccount: String,
-        toAccount: String,
-        item: String,
-        quantity: String,
-        amount: Long,
-        raw: String,
-        imagePath: String,
-        dateStr: String,
-        timestamp: Long,
-        itemsJson: String? = null
-    ) {
-        val current = getRecords(context)
-        for (i in 0 until current.length()) {
-            val obj = current.getJSONObject(i)
-            if (obj.optString("id", "") == id) {
-                obj.put("type", type)
-                obj.put("category", category)
-                obj.put("merchant", merchant)
-                obj.put("desc", merchant)
-                obj.put("fromAccount", fromAccount)
-                obj.put("toAccount", toAccount)
-                obj.put("item", item)
-                obj.put("quantity", quantity)
-                obj.put("amount", amount)
-                obj.put("raw", raw)
-                obj.put("imagePath", imagePath)
-                obj.put("date", dateStr)
-                obj.put("timestamp", timestamp)
-                if (itemsJson != null) {
-                    obj.put("itemsJson", itemsJson)
-                }
-                break
-            }
-        }
-        saveRecords(context, current)
-    }
-
-    fun deleteRecordById(context: Context, id: String) {
-        val current = getRecords(context)
-        val updated = JSONArray()
-        for (i in 0 until current.length()) {
-            val obj = current.getJSONObject(i)
-            if (obj.optString("id", "") != id) {
-                updated.put(obj)
-            }
-        }
-        saveRecords(context, updated)
-    }
-
     fun getFixedExpenses(context: Context): List<FixedExpenseItem> {
-        val raw = prefs(context).getString(KEY_FIXED_EXPENSES, "[]") ?: "[]"
+        val raw = prefs(context).getString(KEY_FIXED_EXPENSES, null)
+        if (raw == null) {
+            val defaults = listOf(
+                FixedExpenseItem("fe_1", "관리비", 20, 25, 130000L, "관리비"),
+                FixedExpenseItem("fe_2", "유튜브", 1, 5, 14900L, "유튜브"),
+                FixedExpenseItem("fe_3", "월세", 25, 25, 650000L, "월세"),
+                FixedExpenseItem("fe_4", "통신비", 15, 20, 55000L, "통신비")
+            )
+            saveFixedExpenses(context, defaults)
+            return defaults
+        }
         return try {
             val arr = JSONArray(raw)
             val list = mutableListOf<FixedExpenseItem>()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                val startD = if (obj.has("startDay")) obj.optInt("startDay", 1) else obj.optInt("dayOfMonth", 1)
-                val endD = if (obj.has("endDay")) obj.optInt("endDay", startD) else startD
+                val legacyDay = obj.optInt("payDay", 1)
+                val sDay = if (obj.has("startDay")) obj.optInt("startDay", legacyDay) else legacyDay
+                val eDay = if (obj.has("endDay")) obj.optInt("endDay", sDay) else sDay
                 list.add(
                     FixedExpenseItem(
-                        id = obj.optString("id", ""),
-                        title = obj.optString("title", ""),
-                        startDay = startD,
-                        endDay = endD,
+                        id = obj.optString("id", "fe_$i"),
+                        title = obj.optString("title", "고정비"),
+                        startDay = sDay,
+                        endDay = eDay,
                         amount = obj.optLong("amount", 0L),
                         keyword = obj.optString("keyword", "")
                     )
@@ -762,7 +757,7 @@ object LedgerStorage {
                     put("title", item.title)
                     put("startDay", item.startDay)
                     put("endDay", item.endDay)
-                    put("dayOfMonth", item.startDay)
+                    put("payDay", item.startDay)
                     put("amount", item.amount)
                     put("keyword", item.keyword)
                 }
@@ -779,18 +774,18 @@ object LedgerStorage {
         amount: Long,
         keyword: String
     ) {
-        val current = getFixedExpenses(context).toMutableList()
-        current.add(
+        val list = getFixedExpenses(context).toMutableList()
+        list.add(
             FixedExpenseItem(
-                id = "${System.currentTimeMillis()}_${(100..999).random()}",
-                title = title,
+                id = "fe_${System.currentTimeMillis()}",
+                title = title.trim(),
                 startDay = startDay,
                 endDay = endDay,
                 amount = amount,
-                keyword = keyword
+                keyword = keyword.trim().ifEmpty { title.trim() }
             )
         )
-        saveFixedExpenses(context, current)
+        saveFixedExpenses(context, list)
     }
 
     fun updateFixedExpense(
@@ -802,280 +797,76 @@ object LedgerStorage {
         amount: Long,
         keyword: String
     ) {
-        val current = getFixedExpenses(context).map { fe ->
-            if (fe.id == id) {
-                fe.copy(
-                    title = title,
+        val list = getFixedExpenses(context).map {
+            if (it.id == id) {
+                it.copy(
+                    title = title.trim(),
                     startDay = startDay,
                     endDay = endDay,
                     amount = amount,
-                    keyword = keyword
+                    keyword = keyword.trim().ifEmpty { title.trim() }
                 )
             } else {
-                fe
+                it
             }
         }
-        saveFixedExpenses(context, current)
+        saveFixedExpenses(context, list)
     }
 
     fun removeFixedExpense(context: Context, id: String) {
-        val updated = getFixedExpenses(context).filterNot { it.id == id }
-        saveFixedExpenses(context, updated)
+        val list = getFixedExpenses(context).filterNot { it.id == id }
+        saveFixedExpenses(context, list)
     }
 
-    fun getAutoRules(context: Context): List<AutoRule> {
-        val raw = prefs(context).getString(KEY_AUTO_RULES, "[]") ?: "[]"
-        return try {
-            val arr = JSONArray(raw)
-            val list = mutableListOf<AutoRule>()
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                list.add(
-                    AutoRule(
-                        id = obj.optString("id", ""),
-                        keyword = obj.optString("keyword", ""),
-                        ignoreKeywords = obj.optString("ignoreKeywords", ""),
-                        action = obj.optString("action", "category"),
-                        category = obj.optString("category", "기타")
-                    )
-                )
-            }
-            list
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
-
-    private fun saveAutoRules(context: Context, list: List<AutoRule>) {
-        val arr = JSONArray()
-        for (rule in list) {
-            arr.put(
-                JSONObject().apply {
-                    put("id", rule.id)
-                    put("keyword", rule.keyword)
-                    put("ignoreKeywords", rule.ignoreKeywords)
-                    put("action", rule.action)
-                    put("category", rule.category)
-                }
-            )
-        }
-        prefs(context).edit().putString(KEY_AUTO_RULES, arr.toString()).apply()
-    }
-
-    fun ensureDefaultRules(context: Context) {
-        val current = getAutoRules(context)
-        if (current.isNotEmpty()) return
-        saveAutoRules(
-            context,
-            listOf(
-                AutoRule("default_ad", "", "광고, 쿠폰, 이벤트, 포인트 적립", "ignore", "기타"),
-                AutoRule("default_pass_pay", "승인, 결제, 입금, 출금, 이체, USD, ₩", "광고, 쿠폰, 무료체험", "pass", "기타"),
-                AutoRule("default_me", "이정현", "", "transfer", "이체/계좌이동")
-            )
-        )
-    }
-
-    fun addAutoRule(
-        context: Context,
-        keyword: String,
-        ignoreKeywords: String,
-        action: String,
-        category: String
-    ) {
-        val cleanKw = keyword.trim()
-        val cleanIgnore = ignoreKeywords.trim()
-        if (cleanKw.isEmpty() && cleanIgnore.isEmpty()) return
-
-        val current = getAutoRules(context).toMutableList()
-        current.add(
-            AutoRule(
-                id = "${System.currentTimeMillis()}_${(100..999).random()}",
-                keyword = cleanKw,
-                ignoreKeywords = cleanIgnore,
-                action = action,
-                category = category
-            )
-        )
-        saveAutoRules(context, current)
-    }
-
-    fun updateAutoRule(
-        context: Context,
-        id: String,
-        keyword: String,
-        ignoreKeywords: String,
-        action: String,
-        category: String
-    ) {
-        val cleanKw = keyword.trim()
-        val cleanIgnore = ignoreKeywords.trim()
-        if (cleanKw.isEmpty() && cleanIgnore.isEmpty()) return
-
-        val updated = getAutoRules(context).map { r ->
-            if (r.id == id) {
-                r.copy(
-                    keyword = cleanKw,
-                    ignoreKeywords = cleanIgnore,
-                    action = action,
-                    category = category
-                )
-            } else {
-                r
-            }
-        }
-        saveAutoRules(context, updated)
-    }
-
-    fun removeAutoRule(context: Context, id: String) {
-        val updated = getAutoRules(context).filterNot { it.id == id }
-        saveAutoRules(context, updated)
-    }
-
-    fun applyAutoRulesToExistingRecords(context: Context): Int {
-        val rules = getAutoRules(context)
-        if (rules.isEmpty()) return 0
-        val current = getRecords(context)
-        val updated = JSONArray()
-        var changedCount = 0
-
-        for (i in 0 until current.length()) {
-            val obj = current.getJSONObject(i)
-            val hay = "${obj.optString("merchant", "")} ${obj.optString("fromAccount", "")} ${obj.optString("toAccount", "")} ${obj.optString("item", "")} ${obj.optString("raw", "")}"
-                .lowercase(Locale.KOREA)
-
-            val shouldDeleteOrIgnore = rules.any { r ->
-                val ignTokens = r.ignoreKeywords.split(",", "\n", "|")
-                    .map { it.trim().lowercase(Locale.KOREA) }
-                    .filter { it.isNotEmpty() }
-                val hasIgnoreToken = ignTokens.any { hay.contains(it) }
-
-                val delTokens = if (r.action == "delete" || r.action == "ignore") {
-                    r.keyword.split(",", "\n", "|")
-                        .map { it.trim().lowercase(Locale.KOREA) }
-                        .filter { it.isNotEmpty() }
-                } else {
-                    emptyList()
-                }
-                val hasDelToken = delTokens.any { hay.contains(it) }
-
-                hasIgnoreToken || hasDelToken
-            }
-
-            if (shouldDeleteOrIgnore) {
-                changedCount++
-                continue
-            }
-
-            var matchedRule: AutoRule? = null
-            for (r in rules) {
-                if (r.action != "transfer" && r.action != "category") continue
-                val kwTokens = r.keyword.split(",", "\n", "|")
-                    .map { it.trim().lowercase(Locale.KOREA) }
-                    .filter { it.isNotEmpty() }
-                if (kwTokens.any { hay.contains(it) }) {
-                    matchedRule = r
-                    break
-                }
-            }
-
-            if (matchedRule == null) {
-                updated.put(obj)
-                continue
-            }
-
-            when (matchedRule.action) {
-                "transfer" -> {
-                    if (obj.optString("type", "") != "trn" || obj.optString("category", "") != "이체/계좌이동") {
-                        obj.put("type", "trn")
-                        obj.put("category", "이체/계좌이동")
-                        changedCount++
-                    }
-                    updated.put(obj)
-                }
-                "category" -> {
-                    if (obj.optString("category", "") != matchedRule.category) {
-                        obj.put("category", matchedRule.category)
-                        changedCount++
-                    }
-                    updated.put(obj)
-                }
-                else -> updated.put(obj)
-            }
-        }
-
-        if (changedCount > 0) {
-            saveRecords(context, updated)
-        }
-        return changedCount
-    }
-
-    fun getSearchHistory(context: Context): List<String> {
-        val raw = prefs(context).getString(KEY_SEARCH_HISTORY, "[]") ?: "[]"
-        return try {
-            val arr = JSONArray(raw)
-            (0 until arr.length()).mapNotNull { arr.optString(it, null) }.filter { it.isNotBlank() }
-        } catch (_: Exception) {
-            emptyList()
-        }
-    }
-
-    fun addSearchHistory(context: Context, query: String) {
-        val clean = query.trim()
-        if (clean.isEmpty()) return
-        val next = mutableListOf(clean)
-        getSearchHistory(context).filterNot { it == clean }.take(7).forEach { next.add(it) }
-        prefs(context).edit().putString(KEY_SEARCH_HISTORY, JSONArray(next).toString()).apply()
-    }
-
-    fun clearSearchHistory(context: Context) {
-        prefs(context).edit().putString(KEY_SEARCH_HISTORY, "[]").apply()
-    }
-
-    fun saveBitmapToFile(context: Context, bitmap: Bitmap): String {
-        return try {
-            val dir = File(context.filesDir, "receipt_images").apply { mkdirs() }
-            val file = File(dir, "img_${System.currentTimeMillis()}.jpg")
-            FileOutputStream(file).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
-            }
-            file.absolutePath
-        } catch (_: Exception) {
-            ""
-        }
-    }
-
-    fun ensureDefaultEmailPeriod(context: Context) {
-        val p = prefs(context)
-        if (!p.contains(KEY_EMAIL_PERIOD_START) || !p.contains(KEY_EMAIL_PERIOD_END)) {
-            val now = System.currentTimeMillis()
-            val weekAgo = now - 7L * 24L * 3600L * 1000L
-            p.edit()
-                .putLong(KEY_EMAIL_PERIOD_START, weekAgo)
-                .putLong(KEY_EMAIL_PERIOD_END, now)
-                .apply()
-        }
+    fun saveEmailConfig(context: Context, provider: String, address: String, password: String) {
+        prefs(context).edit()
+            .putString(KEY_EMAIL_PROVIDER, provider)
+            .putString(KEY_EMAIL_ADDRESS, address.trim())
+            .putString(KEY_EMAIL_PASSWORD, password.trim())
+            .apply()
     }
 
     fun getEmailProvider(context: Context): String =
         prefs(context).getString(KEY_EMAIL_PROVIDER, "gmail") ?: "gmail"
 
     fun getEmailAddress(context: Context): String =
-        prefs(context).getString(KEY_EMAIL_ADDR, "") ?: ""
+        prefs(context).getString(KEY_EMAIL_ADDRESS, "") ?: ""
 
     fun getEmailPassword(context: Context): String =
-        prefs(context).getString(KEY_EMAIL_PASS, "") ?: ""
+        prefs(context).getString(KEY_EMAIL_PASSWORD, "") ?: ""
 
-    fun saveEmailConfig(context: Context, provider: String, address: String, password: String) {
+    fun ensureDefaultEmailPeriod(context: Context) {
+        val p = prefs(context)
+        if (!p.contains(KEY_EMAIL_PERIOD_START) || !p.contains(KEY_EMAIL_PERIOD_END)) {
+            val nowCal = Calendar.getInstance()
+            val y = nowCal.get(Calendar.YEAR)
+            val m = nowCal.get(Calendar.MONTH)
+            val d = nowCal.get(Calendar.DAY_OF_MONTH)
+            val start = Calendar.getInstance().apply {
+                set(y, m, d, 0, 0, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            val end = Calendar.getInstance().apply {
+                set(y, m, d, 23, 59, 59)
+                set(Calendar.MILLISECOND, 999)
+            }.timeInMillis
+            p.edit()
+                .putLong(KEY_EMAIL_PERIOD_START, start)
+                .putLong(KEY_EMAIL_PERIOD_END, end)
+                .apply()
+        }
+    }
+
+    fun saveEmailPeriod(context: Context, startMillis: Long, endMillis: Long) {
         prefs(context).edit()
-            .putString(KEY_EMAIL_PROVIDER, provider)
-            .putString(KEY_EMAIL_ADDR, address)
-            .putString(KEY_EMAIL_PASS, password)
+            .putLong(KEY_EMAIL_PERIOD_START, startMillis)
+            .putLong(KEY_EMAIL_PERIOD_END, endMillis)
             .apply()
     }
 
     fun getEmailPeriodStart(context: Context): Long {
         ensureDefaultEmailPeriod(context)
-        return prefs(context).getLong(KEY_EMAIL_PERIOD_START, System.currentTimeMillis() - 7L * 86_400_000L)
+        return prefs(context).getLong(KEY_EMAIL_PERIOD_START, System.currentTimeMillis())
     }
 
     fun getEmailPeriodEnd(context: Context): Long {
@@ -1083,15 +874,210 @@ object LedgerStorage {
         return prefs(context).getLong(KEY_EMAIL_PERIOD_END, System.currentTimeMillis())
     }
 
-    fun saveEmailPeriod(context: Context, startMs: Long, endMs: Long) {
-        prefs(context).edit()
-            .putLong(KEY_EMAIL_PERIOD_START, startMs)
-            .putLong(KEY_EMAIL_PERIOD_END, endMs)
-            .apply()
-    }
-
     fun getEmailPeriodLabel(context: Context): String {
         val fmt = SimpleDateFormat("yyyy.MM.dd", Locale.KOREA)
         return "${fmt.format(Date(getEmailPeriodStart(context)))} ~ ${fmt.format(Date(getEmailPeriodEnd(context)))}"
+    }
+
+    fun getRecords(context: Context): JSONArray {
+        val raw = prefs(context).getString(KEY_RECORDS, "[]") ?: "[]"
+        return try {
+            JSONArray(raw)
+        } catch (_: Exception) {
+            JSONArray()
+        }
+    }
+
+    private fun saveRecords(context: Context, arr: JSONArray) {
+        prefs(context).edit().putString(KEY_RECORDS, arr.toString()).apply()
+    }
+
+    fun addOrMergeRecord(
+        context: Context,
+        type: String,
+        category: String,
+        merchant: String,
+        fromAccount: String = "",
+        toAccount: String = "",
+        balanceInfo: String = "",
+        item: String,
+        quantity: String,
+        amount: Long,
+        raw: String,
+        itemsJson: String = "[]",
+        imagePath: String = "",
+        auto: Boolean,
+        customTimestamp: Long? = null
+    ) {
+        val ts = customTimestamp ?: System.currentTimeMillis()
+        val dateStr = SimpleDateFormat("MM/dd HH:mm", Locale.KOREA).format(Date(ts))
+        val records = getRecords(context)
+
+        val newObj = JSONObject().apply {
+            put("id", ts.toString())
+            put("type", type)
+            put("category", category)
+            put("merchant", merchant)
+            put("desc", merchant)
+            put("fromAccount", fromAccount)
+            put("toAccount", toAccount)
+            put("balanceInfo", balanceInfo)
+            put("item", item)
+            put("quantity", quantity)
+            put("amount", amount)
+            put("raw", raw)
+            put("itemsJson", itemsJson)
+            put("imagePath", imagePath)
+            put("date", dateStr)
+            put("timestamp", ts)
+            put("auto", auto)
+        }
+
+        val updated = JSONArray()
+        updated.put(newObj)
+        for (i in 0 until records.length()) {
+            updated.put(records.getJSONObject(i))
+        }
+        saveRecords(context, updated)
+    }
+
+    fun addManualRecordWithDate(
+        context: Context,
+        type: String,
+        category: String,
+        merchant: String,
+        fromAccount: String = "",
+        toAccount: String = "",
+        item: String,
+        quantity: String,
+        amount: Long,
+        dateStr: String,
+        timestamp: Long
+    ) {
+        val records = getRecords(context)
+        val newObj = JSONObject().apply {
+            put("id", "${timestamp}_${records.length()}")
+            put("type", type)
+            put("category", category)
+            put("merchant", merchant)
+            put("desc", merchant)
+            put("fromAccount", fromAccount)
+            put("toAccount", toAccount)
+            put("balanceInfo", "")
+            put("item", item)
+            put("quantity", quantity)
+            put("amount", amount)
+            put("raw", "")
+            put("itemsJson", "[]")
+            put("imagePath", "")
+            put("date", dateStr)
+            put("timestamp", timestamp)
+            put("auto", false)
+        }
+        val updated = JSONArray()
+        updated.put(newObj)
+        for (i in 0 until records.length()) {
+            updated.put(records.getJSONObject(i))
+        }
+        saveRecords(context, updated)
+    }
+
+    fun updateRecord(
+        context: Context,
+        id: String,
+        type: String,
+        category: String,
+        merchant: String,
+        fromAccount: String = "",
+        toAccount: String = "",
+        item: String,
+        quantity: String,
+        amount: Long,
+        raw: String,
+        imagePath: String,
+        dateStr: String? = null,
+        timestamp: Long? = null,
+        itemsJson: String? = null
+    ) {
+        val records = getRecords(context)
+        for (i in 0 until records.length()) {
+            val obj = records.getJSONObject(i)
+            if (obj.optString("id") == id) {
+                obj.put("type", type)
+                obj.put("category", category)
+                obj.put("merchant", merchant)
+                obj.put("desc", merchant)
+                obj.put("fromAccount", fromAccount)
+                obj.put("toAccount", toAccount)
+                obj.put("item", item)
+                obj.put("quantity", quantity)
+                obj.put("amount", amount)
+                obj.put("raw", raw)
+                obj.put("imagePath", imagePath)
+                if (dateStr != null) obj.put("date", dateStr)
+                if (timestamp != null) obj.put("timestamp", timestamp)
+                if (itemsJson != null) obj.put("itemsJson", itemsJson)
+                break
+            }
+        }
+        saveRecords(context, records)
+    }
+
+    fun deleteRecordById(context: Context, id: String) {
+        val records = getRecords(context)
+        val updated = JSONArray()
+        for (i in 0 until records.length()) {
+            val obj = records.getJSONObject(i)
+            if (obj.optString("id") != id) {
+                updated.put(obj)
+            }
+        }
+        saveRecords(context, updated)
+    }
+
+    fun getSearchHistory(context: Context): List<String> {
+        val raw = prefs(context).getString(KEY_SEARCH_HISTORY, "[]") ?: "[]"
+        return try {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i, "").trim()
+                if (s.isNotEmpty()) list.add(s)
+            }
+            list
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun addSearchHistory(context: Context, word: String) {
+        val clean = word.trim()
+        if (clean.isEmpty()) return
+        val current = getSearchHistory(context).toMutableList()
+        current.remove(clean)
+        current.add(0, clean)
+        val arr = JSONArray()
+        for (item in current.take(8)) {
+            arr.put(item)
+        }
+        prefs(context).edit().putString(KEY_SEARCH_HISTORY, arr.toString()).apply()
+    }
+
+    fun clearSearchHistory(context: Context) {
+        prefs(context).edit().putString(KEY_SEARCH_HISTORY, "[]").apply()
+    }
+
+    fun saveBitmapToFile(context: Context, bitmap: android.graphics.Bitmap): String {
+        return try {
+            val dir = java.io.File(context.filesDir, "receipts")
+            if (!dir.exists()) dir.mkdirs()
+            val file = java.io.File(dir, "img_${System.currentTimeMillis()}.jpg")
+            java.io.FileOutputStream(file).use { out ->
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, out)
+            }
+            file.absolutePath
+        } catch (_: Exception) {
+            ""
+        }
     }
 }
