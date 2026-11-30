@@ -48,6 +48,12 @@ object NotificationParser {
         "기타"
     )
 
+    private fun matchesAllTokens(lowerHaystack: String, rawTokens: String): Boolean {
+        val tokens = splitTokens(rawTokens).map { it.lowercase(Locale.KOREA) }
+        if (tokens.isEmpty()) return false
+        return tokens.all { lowerHaystack.contains(it) }
+    }
+
     fun evaluateFilterDecision(context: Context, text: String): FilterDecision {
         val lower = text.lowercase(Locale.KOREA)
         if (lower.isBlank()) return FilterDecision.IGNORE
@@ -56,13 +62,18 @@ object NotificationParser {
 
         for (rule in rules) {
             val ignoreTokens = splitTokens(rule.ignoreKeywords).map { it.lowercase(Locale.KOREA) }
-            if (ignoreTokens.any { lower.contains(it) }) {
-                return FilterDecision.IGNORE
+            val includeTokens = splitTokens(rule.keyword).map { it.lowercase(Locale.KOREA) }
+
+            if (ignoreTokens.isNotEmpty()) {
+                val allIgnoreMatched = ignoreTokens.all { lower.contains(it) }
+                val includeMatchedOrEmpty = includeTokens.isEmpty() || includeTokens.all { lower.contains(it) }
+                if (allIgnoreMatched && includeMatchedOrEmpty) {
+                    return FilterDecision.IGNORE
+                }
             }
 
             if (rule.action == "ignore" || rule.action == "delete") {
-                val delTokens = splitTokens(rule.keyword).map { it.lowercase(Locale.KOREA) }
-                if (delTokens.any { lower.contains(it) }) {
+                if (includeTokens.isNotEmpty() && includeTokens.all { lower.contains(it) }) {
                     return FilterDecision.IGNORE
                 }
             }
@@ -82,8 +93,7 @@ object NotificationParser {
             if (rule.action != "pass" && rule.action != "transfer" && rule.action != "category") {
                 return@any false
             }
-            val passTokens = splitTokens(rule.keyword).map { it.lowercase(Locale.KOREA) }
-            passTokens.any { lower.contains(it) }
+            matchesAllTokens(lower, rule.keyword)
         }
 
         if (hasPassOrClassifyMatch) {
@@ -564,8 +574,7 @@ object NotificationParser {
 
         for (rule in rules) {
             if (rule.action != "transfer" && rule.action != "category") continue
-            val tokens = splitTokens(rule.keyword).map { it.lowercase(Locale.KOREA) }
-            if (tokens.any { hay.contains(it) }) {
+            if (matchesAllTokens(hay, rule.keyword)) {
                 return rule
             }
         }
