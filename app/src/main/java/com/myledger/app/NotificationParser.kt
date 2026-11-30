@@ -1,4 +1,4 @@
-package com.myledger.app
+package com.myledger.household
 
 import android.content.Intent
 import android.service.notification.NotificationListenerService
