@@ -95,6 +95,9 @@ class MainActivity : Activity() {
     private var currentQuery = ""
     private var isSearchExpanded = false
 
+    private var isUnmatchedExpanded = false
+    private var isIgnoredExpanded = false
+
     private var lastAllScrollY = 0
     private var lastAnalysisRightScrollY = 0
     private var activeAllScrollView: ScrollView? = null
@@ -3238,7 +3241,7 @@ class MainActivity : Activity() {
                 refreshUI()
                 Toast.makeText(
                     this,
-                    "보류함 기록 ${promoted}건 / 무시삭제 ${deletedIgnored}건 / 분류 ${existingChanged}건 / 양식 반영 ${tplUpdated}건",
+                    "보류함 기록 ${promoted}건 / 무시이동 ${ignored}건 / 무시삭제 ${deletedIgnored}건 / 분류 ${existingChanged}건 / 양식 반영 ${tplUpdated}건",
                     Toast.LENGTH_LONG
                 ).show()
             })
@@ -3247,10 +3250,18 @@ class MainActivity : Activity() {
         }
         groupCard.addView(makeDivider(isDark))
 
+        val timeFmt = SimpleDateFormat("MM/dd HH:mm", Locale.KOREA)
+
+        // 1. 접기/펼치기 가능한 미분류·보류 알림 목록 (제목·내용 전체 표시)
         val unmatchedAlerts = LedgerStorage.getUnmatchedAlerts(this)
         val unmatchedHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2), 0, dp(2))
+            setOnClickListener {
+                isUnmatchedExpanded = !isUnmatchedExpanded
+                refreshUI()
+            }
         }
         val unmatchedTitleCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -3258,21 +3269,26 @@ class MainActivity : Activity() {
                 rightMargin = dp(8)
             }
         }
+        val unmatchedArrow = if (isUnmatchedExpanded) "▼" else "▶"
         unmatchedTitleCol.addView(TextView(this).apply {
-            text = "📥  미분류·보류 알림 (${unmatchedAlerts.size}건)"
+            text = "$unmatchedArrow  📥 미분류·보류 알림 (${unmatchedAlerts.size}건)"
             setTextColor(textPrimary)
             textSize = sp(15f)
             setTypeface(null, Typeface.BOLD)
         })
         unmatchedTitleCol.addView(TextView(this).apply {
-            text = "통과·무시 조건이 맞지 않았던 알림 (눌러서 기록/무시 처리)"
+            text = if (isUnmatchedExpanded) {
+                "눌러서 접기 · 제목과 내용 전체 표시됨 (눌러서 기록/무시 처리)"
+            } else {
+                "눌러서 펼치기 · 통과·무시 조건이 맞지 않았던 알림"
+            }
             setTextColor(textSecondary)
             textSize = sp(12f)
             setPadding(0, dp(3), 0, 0)
         })
         unmatchedHeader.addView(unmatchedTitleCol)
 
-        if (unmatchedAlerts.isNotEmpty()) {
+        if (unmatchedAlerts.isNotEmpty() && isUnmatchedExpanded) {
             unmatchedHeader.addView(makePillButton(isDark, "전체 비우기") {
                 LedgerStorage.clearUnmatchedAlerts(this)
                 refreshUI()
@@ -3280,64 +3296,168 @@ class MainActivity : Activity() {
         }
         groupCard.addView(unmatchedHeader)
 
-        val unmatchedBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(10), 0, 0)
-        }
-        if (unmatchedAlerts.isEmpty()) {
-            unmatchedBox.addView(TextView(this).apply {
-                text = "보류 중인 미분류 알림이 없습니다."
-                setTextColor(textSecondary)
-                textSize = sp(12f)
-                setPadding(dp(4), dp(4), dp(4), dp(4))
-            })
-        } else {
-            val timeFmt = SimpleDateFormat("MM/dd HH:mm", Locale.KOREA)
-            for (alert in unmatchedAlerts) {
-                val uCard = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    background = roundBg(bgPill, 12)
-                    setPadding(dp(12), dp(9), dp(12), dp(9))
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = dp(6) }
-                    setOnClickListener {
-                        showUnmatchedAlertActionDialog(alert)
-                    }
-                }
-
-                val topRow = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                }
-                topRow.addView(TextView(this).apply {
-                    text = alert.title.ifBlank { alert.packageName }
-                    setTextColor(textPrimary)
-                    textSize = sp(13f)
-                    setTypeface(null, Typeface.BOLD)
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                })
-                topRow.addView(TextView(this).apply {
-                    text = if (alert.timestamp > 0L) timeFmt.format(Date(alert.timestamp)) else ""
+        if (isUnmatchedExpanded) {
+            val unmatchedBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(10), 0, 0)
+            }
+            if (unmatchedAlerts.isEmpty()) {
+                unmatchedBox.addView(TextView(this).apply {
+                    text = "보류 중인 미분류 알림이 없습니다."
                     setTextColor(textSecondary)
-                    textSize = sp(11f)
+                    textSize = sp(12f)
+                    setPadding(dp(4), dp(4), dp(4), dp(4))
                 })
-                uCard.addView(topRow)
+            } else {
+                for (alert in unmatchedAlerts) {
+                    val uCard = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        background = roundBg(bgPill, 12)
+                        setPadding(dp(12), dp(10), dp(12), dp(10))
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(8) }
+                        setOnClickListener {
+                            showUnmatchedAlertActionDialog(alert)
+                        }
+                    }
 
-                if (alert.body.isNotBlank()) {
-                    uCard.addView(TextView(this).apply {
-                        text = alert.body
-                        setTextColor(textSecondary)
-                        textSize = sp(11.5f)
-                        maxLines = 3
-                        setPadding(0, dp(3), 0, 0)
+                    val topRow = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    topRow.addView(TextView(this).apply {
+                        text = alert.title.ifBlank { alert.packageName }
+                        setTextColor(textPrimary)
+                        textSize = sp(13.5f)
+                        setTypeface(null, Typeface.BOLD)
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                     })
+                    topRow.addView(TextView(this).apply {
+                        text = if (alert.timestamp > 0L) timeFmt.format(Date(alert.timestamp)) else ""
+                        setTextColor(textSecondary)
+                        textSize = sp(11f)
+                    })
+                    uCard.addView(topRow)
+
+                    if (alert.body.isNotBlank()) {
+                        uCard.addView(TextView(this).apply {
+                            text = alert.body
+                            setTextColor(textPrimary)
+                            textSize = sp(12f)
+                            setPadding(0, dp(5), 0, 0)
+                        })
+                    }
+                    unmatchedBox.addView(uCard)
                 }
-                unmatchedBox.addView(uCard)
+            }
+            groupCard.addView(unmatchedBox)
+        }
+        groupCard.addView(makeDivider(isDark))
+
+        // 2. 접기/펼치기 가능한 무시된 알림 목록 (제목·내용 전체 표시)
+        val ignoredAlerts = LedgerStorage.getIgnoredAlerts(this)
+        val ignoredHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(2), 0, dp(2))
+            setOnClickListener {
+                isIgnoredExpanded = !isIgnoredExpanded
+                refreshUI()
             }
         }
-        groupCard.addView(unmatchedBox)
+        val ignoredTitleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(8)
+            }
+        }
+        val ignoredArrow = if (isIgnoredExpanded) "▼" else "▶"
+        ignoredTitleCol.addView(TextView(this).apply {
+            text = "$ignoredArrow  🚫 무시된 알림 (${ignoredAlerts.size}건)"
+            setTextColor(textPrimary)
+            textSize = sp(15f)
+            setTypeface(null, Typeface.BOLD)
+        })
+        ignoredTitleCol.addView(TextView(this).apply {
+            text = if (isIgnoredExpanded) {
+                "눌러서 접기 · 제목과 내용 전체 표시됨 (눌러서 기록/삭제)"
+            } else {
+                "눌러서 펼치기 · 무시 규칙으로 걸러진 알림 확인"
+            }
+            setTextColor(textSecondary)
+            textSize = sp(12f)
+            setPadding(0, dp(3), 0, 0)
+        })
+        ignoredHeader.addView(ignoredTitleCol)
+
+        if (ignoredAlerts.isNotEmpty() && isIgnoredExpanded) {
+            ignoredHeader.addView(makePillButton(isDark, "전체 비우기") {
+                LedgerStorage.clearIgnoredAlerts(this)
+                refreshUI()
+            })
+        }
+        groupCard.addView(ignoredHeader)
+
+        if (isIgnoredExpanded) {
+            val ignoredBox = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(10), 0, 0)
+            }
+            if (ignoredAlerts.isEmpty()) {
+                ignoredBox.addView(TextView(this).apply {
+                    text = "무시로 판정된 알림이 없습니다."
+                    setTextColor(textSecondary)
+                    textSize = sp(12f)
+                    setPadding(dp(4), dp(4), dp(4), dp(4))
+                })
+            } else {
+                for (ign in ignoredAlerts) {
+                    val iCard = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        background = roundBg(bgPill, 12)
+                        setPadding(dp(12), dp(10), dp(12), dp(10))
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(8) }
+                        setOnClickListener {
+                            showIgnoredAlertActionDialog(ign)
+                        }
+                    }
+
+                    val topRow = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    topRow.addView(TextView(this).apply {
+                        text = ign.title.ifBlank { ign.packageName }
+                        setTextColor(Color.parseColor("#E56B6F"))
+                        textSize = sp(13.5f)
+                        setTypeface(null, Typeface.BOLD)
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    })
+                    topRow.addView(TextView(this).apply {
+                        text = if (ign.timestamp > 0L) timeFmt.format(Date(ign.timestamp)) else ""
+                        setTextColor(textSecondary)
+                        textSize = sp(11f)
+                    })
+                    iCard.addView(topRow)
+
+                    if (ign.body.isNotBlank()) {
+                        iCard.addView(TextView(this).apply {
+                            text = ign.body
+                            setTextColor(textPrimary)
+                            textSize = sp(12f)
+                            setPadding(0, dp(5), 0, 0)
+                        })
+                    }
+                    ignoredBox.addView(iCard)
+                }
+            }
+            groupCard.addView(ignoredBox)
+        }
         groupCard.addView(makeDivider(isDark))
 
         val tplHeaderRow = LinearLayout(this).apply {
@@ -3559,7 +3679,8 @@ class MainActivity : Activity() {
             ).apply { bottomMargin = dp(8) }
         })
 
-        box.addView(makePillButton(isDark, "이 알림 무시 및 보류함에서 삭제") {
+        box.addView(makePillButton(isDark, "무시 목록으로 이동 및 보류함에서 삭제") {
+            LedgerStorage.addIgnoredAlert(this, alert.packageName, alert.title, alert.body, alert.timestamp)
             LedgerStorage.removeUnmatchedAlert(this, alert.id)
             dialogRef?.dismiss()
             refreshUI()
@@ -3575,6 +3696,81 @@ class MainActivity : Activity() {
 
         dialogRef = AlertDialog.Builder(this, getDialogTheme(isDark))
             .setTitle("미분류 알림 처리")
+            .setView(scroll)
+            .setNegativeButton("닫기", null)
+            .show()
+    }
+
+    private fun showIgnoredAlertActionDialog(ign: IgnoredAlertItem) {
+        val isDark = LedgerStorage.isDarkMode(this)
+        val labelColor = if (isDark) Color.parseColor("#E5E7EB") else Color.parseColor("#374151")
+
+        val scroll = ScrollView(this)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(14), dp(18), dp(10))
+        }
+
+        box.addView(TextView(this).apply {
+            text = "제목: ${ign.title}\n\n내용:\n${ign.body}"
+            textSize = sp(13f)
+            setTextColor(labelColor)
+            setPadding(0, 0, 0, dp(12))
+        })
+
+        var dialogRef: AlertDialog? = null
+
+        box.addView(makePillButton(isDark, "가계부에 바로 기록 (강제 통과)", isActive = true) {
+            val parsed = NotificationParser.parse(this, ign.title, ign.body)
+            val amt = if (parsed.amount > 0L) parsed.amount else 0L
+            if (amt <= 0L) {
+                Toast.makeText(this, "금액 숫자가 없어 자동 기록할 수 없습니다.", Toast.LENGTH_SHORT).show()
+                return@makePillButton
+            }
+            LedgerStorage.addOrMergeRecord(
+                context = this,
+                type = parsed.type,
+                category = parsed.category,
+                merchant = parsed.merchant,
+                fromAccount = parsed.fromAccount,
+                toAccount = parsed.toAccount,
+                balanceInfo = parsed.balanceInfo,
+                item = parsed.itemSummary,
+                quantity = parsed.totalQuantity,
+                amount = amt,
+                raw = parsed.cleanRawText,
+                itemsJson = parsed.itemsJson,
+                imagePath = "",
+                auto = true,
+                customTimestamp = if (ign.timestamp > 0L) ign.timestamp else System.currentTimeMillis()
+            )
+            LedgerStorage.removeIgnoredAlert(this, ign.id)
+            dialogRef?.dismiss()
+            refreshUI()
+            Toast.makeText(this, "가계부에 기록되었습니다.", Toast.LENGTH_SHORT).show()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        })
+
+        box.addView(makePillButton(isDark, "무시 목록에서 삭제") {
+            LedgerStorage.removeIgnoredAlert(this, ign.id)
+            dialogRef?.dismiss()
+            refreshUI()
+        }.apply {
+            setTextColor(Color.parseColor("#E56B6F"))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        })
+
+        scroll.addView(box)
+
+        dialogRef = AlertDialog.Builder(this, getDialogTheme(isDark))
+            .setTitle("무시된 알림 상세")
             .setView(scroll)
             .setNegativeButton("닫기", null)
             .show()
