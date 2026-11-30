@@ -11,12 +11,15 @@ import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -71,6 +74,12 @@ class MainActivity : Activity() {
         val nameEdit: EditText,
         val catSpinner: Spinner,
         val amtEdit: EditText
+    )
+
+    private data class InstalledAppEntry(
+        val label: String,
+        val packageName: String,
+        val icon: Drawable?
     )
 
     private lateinit var rootLayout: LinearLayout
@@ -210,118 +219,216 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showAllowedAppsDialog() {
-        val isDark = LedgerStorage.isDarkMode(this)
-        val labelColor = if (isDark) Color.parseColor("#E5E7EB") else Color.parseColor("#374151")
-        val secColor = if (isDark) Color.parseColor("#98989D") else Color.parseColor("#6B7280")
-
-        val currentList = getAllowedPackages().toMutableList()
-
-        val scroll = ScrollView(this)
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(14), dp(18), dp(10))
+    private fun loadAllInstalledApps(): List<InstalledAppEntry> {
+        val pm = packageManager
+        val rawList = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getInstalledApplications(0)
+            }
+        } catch (_: Exception) {
+            emptyList()
         }
 
-        box.addView(TextView(this).apply {
-            text = "여기에 등록된 앱에서 온 알림만 기록합니다.\n비워두면 모든 앱에서 온 알림을 검사합니다."
+        val seen = mutableSetOf<String>()
+        val result = mutableListOf<InstalledAppEntry>()
+        for (appInfo in rawList) {
+            val pkg = appInfo.packageName
+            if (pkg.isBlank() || !seen.add(pkg)) continue
+            val label = try {
+                pm.getApplicationLabel(appInfo).toString().trim()
+            } catch (_: Exception) {
+                pkg
+            }
+            val icon = try {
+                pm.getApplicationIcon(appInfo)
+            } catch (_: Exception) {
+                null
+            }
+            result.add(InstalledAppEntry(label.ifEmpty { pkg }, pkg, icon))
+        }
+
+        return result.sortedWith(
+            compareBy<InstalledAppEntry> { !getAllowedPackages().contains(it.packageName) }
+                .thenBy { it.label.lowercase(Locale.KOREA) }
+        )
+    }
+
+    private fun showAllowedAppsDialog() {
+        val isDark = LedgerStorage.isDarkMode(this)
+        val textPrimary = if (isDark) Color.parseColor("#F5F5F7") else Color.parseColor("#111827")
+        val textSecondary = if (isDark) Color.parseColor("#98989D") else Color.parseColor("#6B7280")
+        val rowBg = if (isDark) Color.parseColor("#1C1C1E") else Color.WHITE
+        val dividerColor = if (isDark) Color.parseColor("#2C2C2E") else Color.parseColor("#E5E5EA")
+
+        val selectedSet = getAllowedPackages().toMutableSet()
+        val allApps = loadAllInstalledApps()
+
+        val outerBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(10), dp(14), dp(8))
+        }
+
+        outerBox.addView(TextView(this).apply {
+            text = "기록할 앱의 스위치를 켜주세요. (하나도 안 켜면 모든 앱 검사)"
             textSize = sp(12f)
-            setTextColor(secColor)
-            setPadding(0, 0, 0, dp(8))
+            setTextColor(textSecondary)
+            setPadding(dp(2), 0, dp(2), dp(8))
         })
 
-        box.addView(TextView(this).apply {
-            text = "허용 앱 패키지명 (쉼표 또는 줄바꿈으로 구분)"
-            textSize = sp(12f)
-            setTextColor(labelColor)
-            setTypeface(null, Typeface.BOLD)
-            setPadding(0, 0, 0, dp(4))
-        })
-
-        val pkgEdit = EditText(this).apply {
-            setText(currentList.joinToString("\n"))
-            hint = "예: com.viva.republica"
-            textSize = sp(13.5f)
-            minLines = 3
+        val searchEdit = EditText(this).apply {
+            hint = "앱 이름으로 검색 (예: 토스, 국민, 카카오, 메일)"
+            textSize = sp(14f)
+            isSingleLine = true
             styleDialogEditText(this, isDark)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(8) }
         }
-        box.addView(pkgEdit)
+        outerBox.addView(searchEdit)
 
-        val pickInstalledBtn = makePillButton(isDark, "설치된 앱 목록에서 고르기") {
-            showInstalledAppsPickerDialog(pkgEdit)
-        }.apply {
+        val listScroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(4) }
+                dp(380)
+            )
         }
-        box.addView(pickInstalledBtn)
+        val listHost = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        listScroll.addView(listHost)
+        outerBox.addView(listScroll)
 
-        scroll.addView(box)
+        fun renderFilteredApps(keyword: String) {
+            listHost.removeAllViews()
+            val q = keyword.trim().lowercase(Locale.KOREA)
+            val filtered = if (q.isEmpty()) {
+                allApps
+            } else {
+                allApps.filter { it.label.lowercase(Locale.KOREA).contains(q) }
+            }
+
+            if (filtered.isEmpty()) {
+                listHost.addView(TextView(this).apply {
+                    text = "검색 결과가 없습니다."
+                    textSize = sp(13f)
+                    setTextColor(textSecondary)
+                    gravity = Gravity.CENTER
+                    setPadding(0, dp(24), 0, dp(24))
+                })
+                return
+            }
+
+            for (entry in filtered) {
+                val isChecked = selectedSet.contains(entry.packageName)
+
+                val itemRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = roundBg(rowBg, 12)
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(6) }
+                }
+
+                val iconView = ImageView(this).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
+                        rightMargin = dp(12)
+                    }
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    if (entry.icon != null) {
+                        setImageDrawable(entry.icon)
+                    }
+                }
+                itemRow.addView(iconView)
+
+                val appTitleView = TextView(this).apply {
+                    text = entry.label
+                    textSize = sp(14.5f)
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(textPrimary)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                itemRow.addView(appTitleView)
+
+                lateinit var toggleSwitch: LinearLayout
+                fun updateSwitchVisual(state: Boolean) {
+                    toggleSwitch.gravity = if (state) {
+                        Gravity.END or Gravity.CENTER_VERTICAL
+                    } else {
+                        Gravity.START or Gravity.CENTER_VERTICAL
+                    }
+                    toggleSwitch.background = roundBg(
+                        if (state) Color.parseColor("#3B82F6")
+                        else if (isDark) Color.parseColor("#3A3A3C") else Color.parseColor("#D1D5DB"),
+                        14
+                    )
+                }
+
+                toggleSwitch = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(dp(3), dp(3), dp(3), dp(3))
+                    layoutParams = LinearLayout.LayoutParams(dp(48), dp(26))
+                    addView(View(this@MainActivity).apply {
+                        background = roundBg(Color.WHITE, 10)
+                        layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
+                    })
+                }
+                updateSwitchVisual(isChecked)
+
+                val toggleAction = {
+                    val nowState = !selectedSet.contains(entry.packageName)
+                    if (nowState) {
+                        selectedSet.add(entry.packageName)
+                    } else {
+                        selectedSet.remove(entry.packageName)
+                    }
+                    updateSwitchVisual(nowState)
+                }
+
+                toggleSwitch.setOnClickListener { toggleAction() }
+                itemRow.setOnClickListener { toggleAction() }
+
+                itemRow.addView(toggleSwitch)
+                listHost.addView(itemRow)
+            }
+        }
+
+        renderFilteredApps("")
+
+        searchEdit.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                renderFilteredApps(s?.toString().orEmpty())
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+
+        val divider = View(this).apply {
+            setBackgroundColor(dividerColor)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
+                topMargin = dp(6)
+            }
+        }
+        outerBox.addView(divider)
 
         AlertDialog.Builder(this, getDialogTheme(isDark))
-            .setTitle("허용할 앱 설정")
-            .setView(scroll)
+            .setTitle("기록할 앱 선택")
+            .setView(outerBox)
             .setPositiveButton("저장") { _, _ ->
-                val parsed = pkgEdit.text.toString()
-                    .split(",", "\n", "|")
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                saveAllowedPackages(parsed)
+                saveAllowedPackages(selectedSet.toList())
                 refreshUI()
-                Toast.makeText(this, "허용 앱 ${parsed.size}개가 저장되었습니다.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "선택한 ${selectedSet.size}개 앱만 기록하도록 저장했습니다.", Toast.LENGTH_SHORT).show()
             }
-            .setNeutralButton("전체 비우기") { _, _ ->
+            .setNeutralButton("전체 해제") { _, _ ->
                 saveAllowedPackages(emptyList())
                 refreshUI()
-                Toast.makeText(this, "허용 앱 제한을 해제했습니다.", Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton("취소", null)
-            .show()
-    }
-
-    private fun showInstalledAppsPickerDialog(targetEdit: EditText) {
-        val isDark = LedgerStorage.isDarkMode(this)
-        val pm = packageManager
-        val apps = try {
-            val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getInstalledApplications(0)
-            }
-            list.filter { pm.getLaunchIntentForPackage(it.packageName) != null }
-                .map { pm.getApplicationLabel(it).toString() to it.packageName }
-                .sortedBy { it.first.lowercase(Locale.KOREA) }
-        } catch (_: Exception) {
-            emptyList()
-        }
-
-        if (apps.isEmpty()) {
-            Toast.makeText(this, "불러올 수 있는 앱 목록이 없습니다.", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        val labels = apps.map { "${it.first}\n(${it.second})" }.toTypedArray()
-        val existingSet = targetEdit.text.toString()
-            .split(",", "\n", "|")
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .toMutableSet()
-        val checked = BooleanArray(apps.size) { idx -> existingSet.contains(apps[idx].second) }
-
-        AlertDialog.Builder(this, getDialogTheme(isDark))
-            .setTitle("기록을 허용할 앱 선택")
-            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
-                val pkg = apps[which].second
-                if (isChecked) existingSet.add(pkg) else existingSet.remove(pkg)
-            }
-            .setPositiveButton("반영") { _, _ ->
-                targetEdit.setText(existingSet.joinToString("\n"))
+                Toast.makeText(this, "모든 앱 검사로 돌렸습니다.", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("취소", null)
             .show()
@@ -2767,7 +2874,7 @@ class MainActivity : Activity() {
             setTypeface(null, Typeface.BOLD)
         })
         val allowedSummary = if (allowedApps.isEmpty()) {
-            "전체 앱 검사 중 (등록된 허용 앱 없음)"
+            "모든 앱 검사 중 (선택한 앱 없음)"
         } else {
             val names = allowedApps.take(3).map { resolveAppLabel(it) }
             val extra = if (allowedApps.size > 3) " 외 ${allowedApps.size - 3}개" else ""
@@ -2780,7 +2887,7 @@ class MainActivity : Activity() {
             setPadding(0, dp(3), 0, 0)
         })
         rowAllowedApps.addView(allowedTextCol)
-        rowAllowedApps.addView(makePillButton(isDark, "허용 앱 관리", isActive = allowedApps.isNotEmpty()) {
+        rowAllowedApps.addView(makePillButton(isDark, "앱 선택", isActive = allowedApps.isNotEmpty()) {
             showAllowedAppsDialog()
         })
         groupCard.addView(rowAllowedApps)
@@ -4910,6 +5017,7 @@ class MainActivity : Activity() {
                     2 -> "trn"
                     else -> "exp"
                 }
+                val newCat = catSpinner.selectedItem.toString()
                 val newFrom = fromEdit.text.toString().trim()
                 val newTo = toEdit.text.toString().trim()
                 var newMerchant = merchantEdit.text.toString().trim().ifEmpty { oldMerchant }
