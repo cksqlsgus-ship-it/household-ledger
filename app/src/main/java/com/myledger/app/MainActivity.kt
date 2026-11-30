@@ -3252,7 +3252,6 @@ class MainActivity : Activity() {
 
         val timeFmt = SimpleDateFormat("MM/dd HH:mm", Locale.KOREA)
 
-        // 1. 접기/펼치기 가능한 미분류·보류 알림 목록 (제목·내용 전체 표시)
         val unmatchedAlerts = LedgerStorage.getUnmatchedAlerts(this)
         val unmatchedHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -3356,7 +3355,6 @@ class MainActivity : Activity() {
         }
         groupCard.addView(makeDivider(isDark))
 
-        // 2. 접기/펼치기 가능한 무시된 알림 목록 (제목·내용 전체 표시)
         val ignoredAlerts = LedgerStorage.getIgnoredAlerts(this)
         val ignoredHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
