@@ -913,8 +913,26 @@ object LedgerStorage {
         val dateStr = SimpleDateFormat("MM/dd HH:mm", Locale.KOREA).format(Date(ts))
         val records = getRecords(context)
 
+        // 60초 이내에 동일 결제처·금액·유형으로 중복 수신된 알림은 합쳐서 중복 생성 방지
+        for (i in 0 until records.length()) {
+            val existing = records.optJSONObject(i) ?: continue
+            val exTs = existing.optLong("timestamp", 0L)
+            val exAmt = existing.optLong("amount", 0L)
+            val exType = existing.optString("type", "exp")
+            val exMerchant = existing.optString("merchant", existing.optString("desc", "")).trim()
+            if (exAmt == amount &&
+                exType == type &&
+                exMerchant == merchant.trim() &&
+                exTs > 0L &&
+                kotlin.math.abs(ts - exTs) <= 60_000L
+            ) {
+                return
+            }
+        }
+
+        val uniqueId = "${ts}_${records.length()}_${(Math.random() * 1000).toInt()}"
         val newObj = JSONObject().apply {
-            put("id", ts.toString())
+            put("id", uniqueId)
             put("type", type)
             put("category", category)
             put("merchant", merchant)
@@ -956,7 +974,7 @@ object LedgerStorage {
     ) {
         val records = getRecords(context)
         val newObj = JSONObject().apply {
-            put("id", "${timestamp}_${records.length()}")
+            put("id", "${timestamp}_${records.length()}_${(Math.random() * 1000).toInt()}")
             put("type", type)
             put("category", category)
             put("merchant", merchant)
@@ -1026,11 +1044,14 @@ object LedgerStorage {
     fun deleteRecordById(context: Context, id: String) {
         val records = getRecords(context)
         val updated = JSONArray()
+        var removedOnce = false
         for (i in 0 until records.length()) {
             val obj = records.getJSONObject(i)
-            if (obj.optString("id") != id) {
-                updated.put(obj)
+            if (!removedOnce && obj.optString("id") == id) {
+                removedOnce = true
+                continue
             }
+            updated.put(obj)
         }
         saveRecords(context, updated)
     }
