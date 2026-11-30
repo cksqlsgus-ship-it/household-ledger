@@ -48,6 +48,7 @@ class MainActivity : Activity() {
         private const val REQ_PICK_IMAGE = 1001
         private const val PREF_ALLOWED_APPS = "ledger_allowed_apps_prefs"
         private const val KEY_ALLOWED_PACKAGES = "allowed_packages_csv"
+        private const val KEY_DETECTED_PACKAGES = "detected_packages_csv"
     }
 
     private data class ModeOption(
@@ -79,7 +80,8 @@ class MainActivity : Activity() {
     private data class InstalledAppEntry(
         val label: String,
         val packageName: String,
-        val icon: Drawable?
+        val icon: Drawable?,
+        val isAutoDetected: Boolean
     )
 
     private lateinit var rootLayout: LinearLayout
@@ -110,6 +112,10 @@ class MainActivity : Activity() {
 
     private val updateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            val incomingPkg = intent?.getStringExtra("package_name")?.trim().orEmpty()
+            if (incomingPkg.isNotEmpty()) {
+                recordDetectedPackage(incomingPkg)
+            }
             refreshUI()
         }
     }
@@ -204,6 +210,25 @@ class MainActivity : Activity() {
         prefs.edit().putString(KEY_ALLOWED_PACKAGES, cleaned.joinToString(",")).apply()
     }
 
+    private fun getDetectedPackages(): Set<String> {
+        val prefs = getSharedPreferences(PREF_ALLOWED_APPS, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_DETECTED_PACKAGES, "").orEmpty()
+        return raw.split(",", "\n", "|")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+    }
+
+    private fun recordDetectedPackage(packageName: String) {
+        val cleanPkg = packageName.trim()
+        if (cleanPkg.isEmpty()) return
+        val prefs = getSharedPreferences(PREF_ALLOWED_APPS, Context.MODE_PRIVATE)
+        val current = getDetectedPackages().toMutableSet()
+        if (current.add(cleanPkg)) {
+            prefs.edit().putString(KEY_DETECTED_PACKAGES, current.joinToString(",")).apply()
+        }
+    }
+
     private fun resolveAppLabel(packageName: String): String {
         return try {
             val pm = packageManager
@@ -219,103 +244,80 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun isStockOrSystemApp(packageName: String, label: String): Boolean {
-        val pkgLower = packageName.lowercase(Locale.ROOT)
-        val labelLower = label.lowercase(Locale.KOREA)
-
-        val systemPrefixes = listOf(
-            "android",
-            "com.android.",
-            "com.google.android.",
-            "com.sec.android.",
-            "com.samsung.android.",
-            "com.samsung.",
-            "com.qualcomm.",
-            "com.mediatek.",
-            "com.miui.",
-            "com.huawei.",
-            "com.oneplus.",
-            "com.oppo.",
-            "com.vivo.",
-            "com.lge.",
-            "com.motorola."
-        )
-        if (systemPrefixes.any { pkgLower == it || pkgLower.startsWith(it) }) {
-            return true
-        }
-
-        val stockKeywords = listOf(
-            "카메라", "camera",
-            "갤러리", "gallery",
-            "시계", "clock",
-            "계산기", "calculator",
-            "연락처", "contacts",
-            "전화", "phone", "dialer",
-            "메시지", "messages",
-            "설정", "settings",
-            "파일", "my files", "내 파일",
-            "ai비전", "ai vision", "bixby", "빅스비",
-            "음성 녹음", "recorder",
-            "라디오", "radio",
-            "날씨", "weather",
-            "달력", "calendar"
-        )
-        return stockKeywords.any { labelLower.contains(it) }
-    }
-
-    private fun loadUserApps(includeStockIfSearching: Boolean): List<InstalledAppEntry> {
+    private fun loadAllInstalledApps(): List<InstalledAppEntry> {
         val pm = packageManager
-        val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
-            addCategory(Intent.CATEGORY_LAUNCHER)
-        }
+        val pkgSet = linkedSetOf<String>()
 
-        val launcherActivities = try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        try {
+            val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+            }
+            val resolveList = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 pm.queryIntentActivities(mainIntent, PackageManager.ResolveInfoFlags.of(0))
             } else {
                 @Suppress("DEPRECATION")
                 pm.queryIntentActivities(mainIntent, 0)
             }
+            for (ri in resolveList) {
+                val p = ri.activityInfo?.packageName?.trim().orEmpty()
+                if (p.isNotEmpty()) pkgSet.add(p)
+            }
         } catch (_: Exception) {
-            emptyList()
         }
 
-        val seen = mutableSetOf<String>()
-        val result = mutableListOf<InstalledAppEntry>()
-        val allowedSet = getAllowedPackages().toSet()
+        try {
+            val appList = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getInstalledApplications(0)
+            }
+            for (appInfo in appList) {
+                val p = appInfo.packageName?.trim().orEmpty()
+                if (p.isNotEmpty()) pkgSet.add(p)
+            }
+        } catch (_: Exception) {
+        }
 
-        for (info in launcherActivities) {
-            val pkg = info.activityInfo?.packageName.orEmpty()
-            if (pkg.isBlank() || pkg == packageName || !seen.add(pkg)) continue
+        pkgSet.addAll(getAllowedPackages())
+        pkgSet.addAll(getDetectedPackages())
+
+        val allowedSet = getAllowedPackages().toSet()
+        val detectedSet = getDetectedPackages()
+        val autoDetectActive = isNotificationGranted()
+
+        val result = mutableListOf<InstalledAppEntry>()
+        for (pkg in pkgSet) {
+            val appInfo = try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getApplicationInfo(pkg, PackageManager.ApplicationInfoFlags.of(0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getApplicationInfo(pkg, 0)
+                }
+            } catch (_: Exception) {
+                null
+            }
 
             val label = try {
-                info.loadLabel(pm).toString().trim().ifEmpty {
-                    pm.getApplicationLabel(info.activityInfo.applicationInfo).toString().trim()
-                }
+                if (appInfo != null) pm.getApplicationLabel(appInfo).toString().trim() else pkg
             } catch (_: Exception) {
                 pkg
             }.ifEmpty { pkg }
 
-            val isStock = isStockOrSystemApp(pkg, label)
-            if (isStock && !includeStockIfSearching && !allowedSet.contains(pkg)) {
-                continue
-            }
-
             val icon = try {
-                info.loadIcon(pm)
+                if (appInfo != null) pm.getApplicationIcon(appInfo) else pm.getDefaultActivityIcon()
             } catch (_: Exception) {
-                try {
-                    pm.getApplicationIcon(pkg)
-                } catch (_: Exception) {
-                    null
-                }
+                null
             }
 
-            result.add(InstalledAppEntry(label, pkg, icon))
+            val isAuto = detectedSet.contains(pkg) || (autoDetectActive && allowedSet.contains(pkg))
+            result.add(InstalledAppEntry(label, pkg, icon, isAuto))
         }
 
         return result.sortedWith(
             compareBy<InstalledAppEntry> { !allowedSet.contains(it.packageName) }
+                .thenBy { !it.isAutoDetected }
                 .thenBy { it.label.lowercase(Locale.KOREA) }
         )
     }
@@ -326,8 +328,10 @@ class MainActivity : Activity() {
         val textSecondary = if (isDark) Color.parseColor("#98989D") else Color.parseColor("#6B7280")
         val rowBg = if (isDark) Color.parseColor("#1C1C1E") else Color.WHITE
         val dividerColor = if (isDark) Color.parseColor("#2C2C2E") else Color.parseColor("#E5E5EA")
+        val autoBadgeColor = Color.parseColor("#34D399")
 
         val selectedSet = getAllowedPackages().toMutableSet()
+        val allApps = loadAllInstalledApps()
 
         val outerBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -335,14 +339,14 @@ class MainActivity : Activity() {
         }
 
         outerBox.addView(TextView(this).apply {
-            text = "기록할 앱의 스위치를 켜주세요. (기본 앱은 자동 제외 · 하나도 안 켜면 전체 검사)"
+            text = "기록할 앱의 스위치를 켜주세요. (검색으로 앱을 바로 찾을 수 있습니다)"
             textSize = sp(12f)
             setTextColor(textSecondary)
             setPadding(dp(2), 0, dp(2), dp(8))
         })
 
         val searchEdit = EditText(this).apply {
-            hint = "앱 이름 검색 (예: 카카오톡, 토스, 이메일)"
+            hint = "앱 이름 검색 (예: 카카오톡, 토스, 메일, 국민)"
             textSize = sp(14f)
             isSingleLine = true
             styleDialogEditText(this, isDark)
@@ -356,7 +360,7 @@ class MainActivity : Activity() {
         val listScroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(380)
+                dp(390)
             )
         }
         val listHost = LinearLayout(this).apply {
@@ -368,14 +372,10 @@ class MainActivity : Activity() {
         fun renderFilteredApps(keyword: String) {
             listHost.removeAllViews()
             val q = keyword.trim().lowercase(Locale.KOREA)
-            val baseApps = loadUserApps(includeStockIfSearching = q.isNotEmpty())
             val filtered = if (q.isEmpty()) {
-                baseApps
+                allApps
             } else {
-                baseApps.filter {
-                    it.label.lowercase(Locale.KOREA).contains(q) ||
-                        it.packageName.lowercase(Locale.ROOT).contains(q)
-                }
+                allApps.filter { it.label.lowercase(Locale.KOREA).contains(q) }
             }
 
             if (filtered.isEmpty()) {
@@ -414,14 +414,30 @@ class MainActivity : Activity() {
                 }
                 itemRow.addView(iconView)
 
-                val appTitleView = TextView(this).apply {
+                val titleCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        rightMargin = dp(8)
+                    }
+                }
+
+                titleCol.addView(TextView(this).apply {
                     text = entry.label
                     textSize = sp(14.5f)
                     setTypeface(null, Typeface.BOLD)
                     setTextColor(textPrimary)
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+
+                if (entry.isAutoDetected) {
+                    titleCol.addView(TextView(this).apply {
+                        text = "● 자동 감지"
+                        textSize = sp(11f)
+                        setTypeface(null, Typeface.BOLD)
+                        setTextColor(autoBadgeColor)
+                        setPadding(0, dp(2), 0, 0)
+                    })
                 }
-                itemRow.addView(appTitleView)
+                itemRow.addView(titleCol)
 
                 lateinit var toggleSwitch: LinearLayout
                 fun updateSwitchVisual(state: Boolean) {
@@ -509,6 +525,81 @@ class MainActivity : Activity() {
     private fun captureScrollPositions() {
         activeAllScrollView?.let { lastAllScrollY = it.scrollY }
         activeAnalysisRightScrollView?.let { lastAnalysisRightScrollY = it.scrollY }
+    }
+
+    private fun applyAndModeRulesToExistingRecords(): Int {
+        val rules = LedgerStorage.getAutoRules(this)
+        if (rules.isEmpty()) return 0
+
+        val allRecords = LedgerStorage.getRecords(this)
+        var changedCount = 0
+
+        for (i in 0 until allRecords.length()) {
+            val obj = allRecords.optJSONObject(i) ?: continue
+            val recordId = obj.optString("id", "")
+            if (recordId.isEmpty()) continue
+
+            val currentType = obj.optString("type", "exp")
+            val currentCat = obj.optString("category", "기타")
+            val currentMerchant = obj.optString("merchant", obj.optString("desc", ""))
+            val currentFrom = obj.optString("fromAccount", "")
+            val currentTo = obj.optString("toAccount", "")
+            val currentItem = obj.optString("item", "")
+            val currentQty = obj.optString("quantity", "")
+            val currentAmt = obj.optLong("amount", 0L)
+            val currentRaw = obj.optString("raw", "")
+            val currentItemsJson = obj.optString("itemsJson", "[]")
+            val currentImg = obj.optString("imagePath", "")
+            val currentDate = obj.optString("date", "")
+            val currentTs = getRecordTimestamp(obj)
+
+            val hay = "$currentMerchant\n$currentFrom\n$currentTo\n$currentItem\n$currentRaw".lowercase(Locale.KOREA)
+            if (hay.isBlank()) continue
+
+            var matchedRule: AutoRule? = null
+            for (rule in rules) {
+                if (rule.action != "transfer" && rule.action != "category") continue
+                val tokens = rule.keyword.split(",", "\n", "|")
+                    .map { it.trim().lowercase(Locale.KOREA) }
+                    .filter { it.isNotEmpty() }
+                if (tokens.isNotEmpty() && tokens.all { hay.contains(it) }) {
+                    matchedRule = rule
+                    break
+                }
+            }
+
+            if (matchedRule != null) {
+                val targetType = if (matchedRule.action == "transfer") "trn" else currentType
+                val targetCat = if (matchedRule.action == "transfer") {
+                    "이체/계좌이동"
+                } else {
+                    matchedRule.category.ifBlank { currentCat }
+                }
+
+                if (targetType != currentType || targetCat != currentCat) {
+                    LedgerStorage.updateRecord(
+                        context = this,
+                        id = recordId,
+                        type = targetType,
+                        category = targetCat,
+                        merchant = currentMerchant,
+                        fromAccount = currentFrom,
+                        toAccount = currentTo,
+                        item = currentItem,
+                        quantity = currentQty,
+                        amount = currentAmt,
+                        raw = currentRaw,
+                        imagePath = currentImg,
+                        dateStr = currentDate,
+                        timestamp = currentTs,
+                        itemsJson = currentItemsJson
+                    )
+                    changedCount += 1
+                }
+            }
+        }
+
+        return changedCount
     }
 
     private fun applyTemplatesToExistingRecords(): Int {
@@ -3014,7 +3105,7 @@ class MainActivity : Activity() {
             setTypeface(null, Typeface.BOLD)
         })
         rulesTitleCol.addView(TextView(this).apply {
-            text = "무시 단어 우선 차단 · 통과 단어만 기록 · 둘 다 없으면 보류함 이동"
+            text = "카드 내 단어 모두 일치 시 작동 · 둘 다 없으면 보류함 이동"
             setTextColor(textSecondary)
             textSize = sp(12f)
             setPadding(0, dp(3), 0, 0)
@@ -3070,7 +3161,7 @@ class MainActivity : Activity() {
                     setPadding(0, 0, dp(8), 0)
                 })
                 topLine.addView(TextView(this).apply {
-                    text = if (rule.keyword.isNotBlank()) "포함: \"${rule.keyword}\"" else "무시 전용 규칙"
+                    text = if (rule.keyword.isNotBlank()) "모두 포함: \"${rule.keyword}\"" else "무시 전용 규칙"
                     setTextColor(textPrimary)
                     textSize = sp(13f)
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -3089,7 +3180,7 @@ class MainActivity : Activity() {
 
                 if (rule.ignoreKeywords.isNotBlank()) {
                     rCard.addView(TextView(this).apply {
-                        text = "무시(우선): \"${rule.ignoreKeywords}\""
+                        text = "무시(모두 포함 시): \"${rule.ignoreKeywords}\""
                         setTextColor(Color.parseColor("#E56B6F"))
                         textSize = sp(11.5f)
                         setPadding(0, dp(3), 0, 0)
@@ -3106,7 +3197,7 @@ class MainActivity : Activity() {
             }
             applyRow.addView(makePillButton(isDark, "바뀐 규칙 적용 (보류함 + 기존 내역)") {
                 val (promoted, ignored) = LedgerStorage.reprocessUnmatchedAlerts(this)
-                val existingChanged = LedgerStorage.applyAutoRulesToExistingRecords(this)
+                val existingChanged = applyAndModeRulesToExistingRecords()
                 val tplUpdated = applyTemplatesToExistingRecords()
                 refreshUI()
                 Toast.makeText(
@@ -3138,7 +3229,7 @@ class MainActivity : Activity() {
             setTypeface(null, Typeface.BOLD)
         })
         unmatchedTitleCol.addView(TextView(this).apply {
-            text = "통과·무시 단어 둘 다 없던 알림 (눌러서 기록/무시 처리)"
+            text = "통과·무시 조건이 맞지 않았던 알림 (눌러서 기록/무시 처리)"
             setTextColor(textSecondary)
             textSize = sp(12f)
             setPadding(0, dp(3), 0, 0)
@@ -3473,8 +3564,8 @@ class MainActivity : Activity() {
 
         val actionCodes = listOf("pass", "ignore", "transfer", "category")
         val actionLabels = listOf(
-            "✓ 통과 (포함 단어 있으면 기록, 없으면 보류)",
-            "🚫 무시 (해당 단어 있으면 무조건 기록 안 함)",
+            "✓ 통과 (적힌 단어가 모두 보이면 기록)",
+            "🚫 무시 (적힌 단어가 모두 보이면 기록 안 함)",
             "⇄ 내 통장간 이동 (이체로 자동 분류 및 통과)",
             "🏷️ 특정 카테고리로 자동 분류 및 통과"
         )
@@ -3489,7 +3580,7 @@ class MainActivity : Activity() {
         box.addView(actionSpinner)
 
         box.addView(TextView(this).apply {
-            text = "통과 / 분류할 단어 (쉼표로 구분)"
+            text = "모두 포함될 단어 (쉼표로 구분 · 전부 있어야 작동)"
             textSize = sp(12f)
             setTextColor(labelColor)
             setTypeface(null, Typeface.BOLD)
@@ -3497,14 +3588,14 @@ class MainActivity : Activity() {
         })
         val keywordEdit = EditText(this).apply {
             setText(existing?.keyword ?: "")
-            hint = "예: 승인, 결제, 입금, 출금, USD, ₩"
+            hint = "예: 쿠팡, 결제 (둘 다 있어야 통과/분류)"
             textSize = sp(14f)
             styleDialogEditText(this, isDark)
         }
         box.addView(keywordEdit)
 
         box.addView(TextView(this).apply {
-            text = "무시할 단어 (같이 있으면 무조건 무시 · 쉼표로 구분)"
+            text = "무시할 단어 (적힌 단어가 모두 보이면 무시 · 쉼표로 구분)"
             textSize = sp(12f)
             setTextColor(Color.parseColor("#E56B6F"))
             setTypeface(null, Typeface.BOLD)
@@ -3512,7 +3603,7 @@ class MainActivity : Activity() {
         })
         val ignoreEdit = EditText(this).apply {
             setText(existing?.ignoreKeywords ?: "")
-            hint = "예: 광고, 쿠폰, 이벤트, 적립, 부터: 매월"
+            hint = "예: 쿠팡, 광고 (둘 다 있어야 무시)"
             textSize = sp(14f)
             styleDialogEditText(this, isDark)
         }
@@ -3548,7 +3639,7 @@ class MainActivity : Activity() {
                 val kw = keywordEdit.text.toString().trim()
                 val ign = ignoreEdit.text.toString().trim()
                 if (kw.isEmpty() && ign.isEmpty()) {
-                    Toast.makeText(this, "통과 단어 또는 무시 단어를 하나 이상 입력해 주세요.", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "포함 단어 또는 무시 단어를 하나 이상 입력해 주세요.", Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
                 val action = actionCodes.getOrElse(actionSpinner.selectedItemPosition) { "pass" }
