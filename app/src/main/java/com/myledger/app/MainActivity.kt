@@ -5017,7 +5017,6 @@ class MainActivity : Activity() {
                     2 -> "trn"
                     else -> "exp"
                 }
-                val newCat = catSpinner.selectedItem.toString()
                 val newFrom = fromEdit.text.toString().trim()
                 val newTo = toEdit.text.toString().trim()
                 var newMerchant = merchantEdit.text.toString().trim().ifEmpty { oldMerchant }
