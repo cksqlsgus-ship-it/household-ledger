@@ -54,31 +54,56 @@ object NotificationParser {
         return tokens.all { lowerHaystack.contains(it) }
     }
 
+    fun isProtectedByPassPriorityRule(rules: List<AutoRule>, lowerHaystack: String): Boolean {
+        if (lowerHaystack.isBlank()) return false
+        return rules.any { rule ->
+            val isPassPriority = (rule.action == "pass" || rule.action == "transfer" || rule.action == "category")
+            if (!isPassPriority) return@any false
+            matchesAllTokens(lowerHaystack, rule.keyword)
+        }
+    }
+
     fun evaluateFilterDecision(context: Context, text: String): FilterDecision {
         val lower = text.lowercase(Locale.KOREA)
         if (lower.isBlank()) return FilterDecision.IGNORE
 
         val rules = LedgerStorage.getAutoRules(context)
 
+        // 1단계: 단일 카드 내부에서 선택한 동작(통과 우선 vs 무시 우선) 판정
         for (rule in rules) {
-            val ignoreTokens = splitTokens(rule.ignoreKeywords).map { it.lowercase(Locale.KOREA) }
             val includeTokens = splitTokens(rule.keyword).map { it.lowercase(Locale.KOREA) }
+            val ignoreTokens = splitTokens(rule.ignoreKeywords).map { it.lowercase(Locale.KOREA) }
 
-            if (ignoreTokens.isNotEmpty()) {
-                val allIgnoreMatched = ignoreTokens.all { lower.contains(it) }
-                val includeMatchedOrEmpty = includeTokens.isEmpty() || includeTokens.all { lower.contains(it) }
-                if (allIgnoreMatched && includeMatchedOrEmpty) {
+            val includeMatched = includeTokens.isNotEmpty() && includeTokens.all { lower.contains(it) }
+            val ignoreMatched = ignoreTokens.isNotEmpty() && ignoreTokens.all { lower.contains(it) }
+
+            val isIgnoreAction = (rule.action == "ignore" || rule.action == "delete")
+
+            if (isIgnoreAction) {
+                // 무시 선택 시(무시 우선): 무시 단어가 있으면 통과 단어가 있어도 무시
+                if (ignoreMatched) {
                     return FilterDecision.IGNORE
                 }
-            }
-
-            if (rule.action == "ignore" || rule.action == "delete") {
-                if (includeTokens.isNotEmpty() && includeTokens.all { lower.contains(it) }) {
+                if (includeMatched && ignoreTokens.isEmpty()) {
+                    return FilterDecision.IGNORE
+                }
+            } else {
+                // 통과/이체/카테고리 선택 시(통과 우선): 포함 단어가 모두 있으면 무시 단어가 있어도 통과
+                if (includeMatched) {
+                    return FilterDecision.PASS
+                }
+                if (ignoreMatched) {
                     return FilterDecision.IGNORE
                 }
             }
         }
 
+        // 2단계: 전체 규칙 간 판정 (통과 우선 규칙이 일치하면 다른 무시 카드보다 우선 통과)
+        if (isProtectedByPassPriorityRule(rules, lower)) {
+            return FilterDecision.PASS
+        }
+
+        // 3단계: 양식 규칙(템플릿) 확인
         val templates = LedgerStorage.getParserTemplates(context)
         val matchedTemplate = findMatchingTemplate(templates, text)
         if (matchedTemplate != null) {
@@ -87,17 +112,6 @@ object NotificationParser {
             } else {
                 FilterDecision.PASS
             }
-        }
-
-        val hasPassOrClassifyMatch = rules.any { rule ->
-            if (rule.action != "pass" && rule.action != "transfer" && rule.action != "category") {
-                return@any false
-            }
-            matchesAllTokens(lower, rule.keyword)
-        }
-
-        if (hasPassOrClassifyMatch) {
-            return FilterDecision.PASS
         }
 
         return FilterDecision.UNMATCHED
