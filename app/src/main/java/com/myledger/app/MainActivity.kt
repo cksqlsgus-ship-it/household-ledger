@@ -268,20 +268,6 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
         }
 
-        try {
-            val appList = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getInstalledApplications(0)
-            }
-            for (appInfo in appList) {
-                val p = appInfo.packageName?.trim().orEmpty()
-                if (p.isNotEmpty()) pkgSet.add(p)
-            }
-        } catch (_: Exception) {
-        }
-
         pkgSet.addAll(getAllowedPackages())
         pkgSet.addAll(getDetectedPackages())
 
@@ -291,27 +277,15 @@ class MainActivity : Activity() {
 
         val result = mutableListOf<InstalledAppEntry>()
         for (pkg in pkgSet) {
-            val appInfo = try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    pm.getApplicationInfo(pkg, PackageManager.ApplicationInfoFlags.of(0))
-                } else {
-                    @Suppress("DEPRECATION")
-                    pm.getApplicationInfo(pkg, 0)
-                }
-            } catch (_: Exception) {
-                null
-            }
-
-            val label = try {
-                if (appInfo != null) pm.getApplicationLabel(appInfo).toString().trim() else pkg
-            } catch (_: Exception) {
-                pkg
-            }.ifEmpty { pkg }
-
+            val label = resolveAppLabel(pkg)
             val icon = try {
-                if (appInfo != null) pm.getApplicationIcon(appInfo) else pm.getDefaultActivityIcon()
+                pm.getApplicationIcon(pkg)
             } catch (_: Exception) {
-                null
+                try {
+                    pm.getDefaultActivityIcon()
+                } catch (_: Exception) {
+                    null
+                }
             }
 
             val isAuto = detectedSet.contains(pkg) || (autoDetectActive && allowedSet.contains(pkg))
@@ -3051,7 +3025,6 @@ class MainActivity : Activity() {
         })
         groupCard.addView(rowNotif)
 
-        // 상단 상태바에 아직 안 지운 알림을 스캔해 인식하는 버튼
         val scanActiveRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
