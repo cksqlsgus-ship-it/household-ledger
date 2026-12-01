@@ -3472,7 +3472,7 @@ class MainActivity : Activity() {
             setTypeface(null, Typeface.BOLD)
         })
         tplTitleCol.addView(TextView(this).apply {
-            text = "세부 품목 자동 분리 · 품목 글자 지우기 · 인식 순서 및 미리보기 관리"
+            text = "세부 품목·가격 기준 · 품목 글자 지우기 · 인식 순서 및 미리보기 관리"
             setTextColor(textSecondary)
             textSize = sp(12f)
             setPadding(0, dp(3), 0, 0)
@@ -4266,6 +4266,7 @@ class MainActivity : Activity() {
             ModeOption("AFTER", "~뒤 (~다음)"),
             ModeOption("BEFORE", "~앞 (~이전)"),
             ModeOption("BETWEEN", "~사이 (두 문자 사이)"),
+            ModeOption("BETWEEN_INCLUDE_START", "~사이 (첫 글자 포함)"),
             ModeOption("BETWEEN_INCLUDE_END", "~사이 (끝 문자 포함)")
         )
 
@@ -4275,7 +4276,21 @@ class MainActivity : Activity() {
             ModeOption("FIXED", "고정 금액"),
             ModeOption("AFTER", "~뒤 금액"),
             ModeOption("BEFORE", "~앞 금액"),
-            ModeOption("BETWEEN", "~사이 금액")
+            ModeOption("BETWEEN", "~사이 금액"),
+            ModeOption("BETWEEN_INCLUDE_START", "~사이 금액 (첫 글자 포함)"),
+            ModeOption("BETWEEN_INCLUDE_END", "~사이 금액 (끝 문자 포함)")
+        )
+
+        val itemAmountOptions = listOf(
+            ModeOption("AUTO", "자동 (품목 옆 금액)"),
+            ModeOption("FIRST", "첫 번째 금액"),
+            ModeOption("LAST", "마지막 금액"),
+            ModeOption("FIXED", "고정 금액"),
+            ModeOption("AFTER", "~뒤 금액"),
+            ModeOption("BEFORE", "~앞 금액"),
+            ModeOption("BETWEEN", "~사이 금액"),
+            ModeOption("BETWEEN_INCLUDE_START", "~사이 금액 (첫 글자 포함)"),
+            ModeOption("BETWEEN_INCLUDE_END", "~사이 금액 (끝 문자 포함)")
         )
 
         val itemInputs = addExtractorBlock(
@@ -4288,6 +4303,18 @@ class MainActivity : Activity() {
             valueHint = "고정 품목명 또는 ~뒤/~앞 기준 문자",
             startHint = "시작 문자 (예: 품목:)",
             endHint = "끝 문자 (예: ₩)"
+        )
+
+        val itemAmountInputs = addExtractorBlock(
+            fieldLabel = "세부 품목 가격 기준",
+            options = itemAmountOptions,
+            initialCode = existing?.itemAmountMode ?: "AUTO",
+            initialValue = existing?.itemAmountValue ?: "",
+            initialStart = existing?.itemAmountStart ?: "",
+            initialEnd = existing?.itemAmountEnd ?: "",
+            valueHint = "고정 단가(숫자) 또는 ~뒤/~앞 기준 문자",
+            startHint = "시작 문자 (예: 단가)",
+            endHint = "끝 문자 (예: 원)"
         )
 
         val amountInputs = addExtractorBlock(
@@ -4439,6 +4466,10 @@ class MainActivity : Activity() {
                 itemValue = itemInputs.valueEdit.text.toString().trim(),
                 itemStart = itemInputs.startEdit.text.toString().trim(),
                 itemEnd = itemInputs.endEdit.text.toString().trim(),
+                itemAmountMode = getSelectedModeCode(itemAmountInputs),
+                itemAmountValue = itemAmountInputs.valueEdit.text.toString().trim(),
+                itemAmountStart = itemAmountInputs.startEdit.text.toString().trim(),
+                itemAmountEnd = itemAmountInputs.endEdit.text.toString().trim(),
                 amountMode = getSelectedModeCode(amountInputs),
                 amountValue = amountInputs.valueEdit.text.toString().trim(),
                 amountStart = amountInputs.startEdit.text.toString().trim(),
