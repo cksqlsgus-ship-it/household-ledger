@@ -340,19 +340,20 @@ object NotificationParser {
                             fullSourceFallback = cleanedText,
                             fallbackAmount = baseAmt
                         )
+                        val parsedQty = extractQuantityFromText(customItem).coerceAtLeast(1)
                         itemsArr = JSONArray().apply {
                             put(
                                 JSONObject().apply {
                                     put("name", customItem)
-                                    put("qty", 1)
+                                    put("qty", parsedQty)
                                     put("amount", extractedAmt)
                                     put("category", resolvedCategory)
                                 }
                             )
                         }
-                        itemSummary = "• [$resolvedCategory] $customItem (1개) : ${nf.format(extractedAmt)}원"
+                        itemSummary = "• [$resolvedCategory] $customItem (${parsedQty}개) : ${nf.format(extractedAmt)}원"
                         if (totalQuantity.isBlank()) {
-                            totalQuantity = "1개"
+                            totalQuantity = "${parsedQty}개"
                         }
                         if (template.excludeExtractedItems) {
                             workingText = removeFragments(
@@ -510,7 +511,11 @@ object NotificationParser {
         }
 
         if (totalQuantity.isBlank() && itemsArr.length() > 0) {
-            totalQuantity = "${itemsArr.length()}개"
+            var qSum = 0
+            for (idx in 0 until itemsArr.length()) {
+                qSum += itemsArr.optJSONObject(idx)?.optInt("qty", 1)?.coerceAtLeast(1) ?: 1
+            }
+            totalQuantity = "${qSum}개"
         }
 
         val ignCheck = evaluateFilterDecision(context, rawCombined)
@@ -540,6 +545,12 @@ object NotificationParser {
         val itemsArray: JSONArray,
         val consumedFragments: List<String>
     )
+
+    private fun extractQuantityFromText(text: String): Int {
+        val m = Regex("(?:수량\\s*[:：]?\\s*)?([0-9]{1,3})\\s*(?:개|건|ea|EA)").find(text)
+        val n = m?.groups?.get(1)?.value?.toIntOrNull() ?: 0
+        return if (n in 1..999) n else 1
+    }
 
     private fun extractMultiItems(
         source: String,
@@ -581,6 +592,7 @@ object NotificationParser {
         )
 
         var candidateName = ""
+        var candidateQty = 1
 
         for (line in lines) {
             if (blockEndMarker.isNotBlank() && line.contains(blockEndMarker, ignoreCase = true)) {
@@ -593,12 +605,14 @@ object NotificationParser {
 
             if (labelOnlyWords.contains(line) || labelOnlyWords.any { line.startsWith("$it:") || line.startsWith("$it：") }) {
                 candidateName = ""
+                candidateQty = 1
                 continue
             }
 
             val hasMoney = extractFirstNumber(line) > 0L &&
                 (line.contains("원") || Regex("^[+-]?[0-9]{1,3}(?:,[0-9]{3})+$").matches(line))
             val isPureNumber = Regex("^[+-]?[0-9]+(?:\\.[0-9]+)?$").matches(line)
+            val isQtyOnlyLine = Regex("^(?:수량\\s*[:：]?\\s*)?[0-9]{1,3}\\s*(?:개|건|ea|EA)$").matches(line)
 
             if (hasMoney) {
                 val amt = extractFirstNumber(line)
@@ -606,7 +620,7 @@ object NotificationParser {
                     itemsArr.put(
                         JSONObject().apply {
                             put("name", candidateName)
-                            put("qty", 1)
+                            put("qty", candidateQty.coerceAtLeast(1))
                             put("amount", amt)
                             put("category", defaultCategory)
                         }
@@ -614,9 +628,14 @@ object NotificationParser {
                     fragments.add(candidateName)
                     fragments.add(line)
                     candidateName = ""
+                    candidateQty = 1
                 }
+            } else if (isQtyOnlyLine && candidateName.isNotEmpty()) {
+                candidateQty = extractQuantityFromText(line)
+                fragments.add(line)
             } else if (!isPureNumber) {
                 candidateName = line
+                candidateQty = extractQuantityFromText(line)
             }
         }
 
