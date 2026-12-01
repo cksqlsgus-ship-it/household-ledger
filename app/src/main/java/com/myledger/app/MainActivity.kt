@@ -4265,7 +4265,8 @@ class MainActivity : Activity() {
             ModeOption("FIXED", "고정"),
             ModeOption("AFTER", "~뒤 (~다음)"),
             ModeOption("BEFORE", "~앞 (~이전)"),
-            ModeOption("BETWEEN", "~사이 (두 문자 사이)")
+            ModeOption("BETWEEN", "~사이 (두 문자 사이)"),
+            ModeOption("BETWEEN_INCLUDE_END", "~사이 (끝 문자 포함)")
         )
 
         val amountOptions = listOf(
