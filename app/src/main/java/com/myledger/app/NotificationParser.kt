@@ -283,7 +283,14 @@ object NotificationParser {
             )
         }
 
-        var workingText = cleanedText
+        // 2번: 템플릿에서 품목·가격·필드를 분류할 때만 쓰는 제외 단어 적용 (원본 cleanRawText는 cleanedText 유지)
+        var workingText = if (template.itemExcludeWords.isNotBlank()) {
+            removeExcludedLines(cleanedText, template.itemExcludeWords)
+        } else {
+            cleanedText
+        }
+        val classificationSource = workingText
+
         var itemsArr = JSONArray()
         var itemSummary = ""
         var totalQuantity = ""
@@ -312,13 +319,13 @@ object NotificationParser {
             when (step) {
                 "ITEMS" -> {
                     val customItem = extractTextField(
-                        source = cleanedText,
+                        source = classificationSource,
                         mode = template.itemMode,
                         fixedOrSingle = template.itemValue,
                         startMarker = template.itemStart,
                         endMarker = template.itemEnd,
                         fallback = "",
-                        fullSourceFallback = cleanedText,
+                        fullSourceFallback = classificationSource,
                         stripAmountsIfRange = false
                     ).trim()
 
@@ -332,12 +339,12 @@ object NotificationParser {
                             fixedOrMarker = template.amountValue,
                             startMarker = template.amountStart,
                             endMarker = template.amountEnd,
-                            fullSourceFallback = cleanedText
+                            fullSourceFallback = classificationSource
                         )
                         val extractedAmt = resolveItemPrice(
                             template = template,
                             source = workingText,
-                            fullSourceFallback = cleanedText,
+                            fullSourceFallback = classificationSource,
                             fallbackAmount = baseAmt
                         )
                         val parsedQty = extractQuantityFromText(customItem).coerceAtLeast(1)
@@ -381,7 +388,7 @@ object NotificationParser {
                             val resolvedAmt = resolveItemPrice(
                                 template = template,
                                 source = workingText,
-                                fullSourceFallback = cleanedText,
+                                fullSourceFallback = classificationSource,
                                 fallbackAmount = origAmt
                             )
                             addedAmounts.add(resolvedAmt)
@@ -429,7 +436,7 @@ object NotificationParser {
                         fixedOrMarker = template.amountValue,
                         startMarker = template.amountStart,
                         endMarker = template.amountEnd,
-                        fullSourceFallback = cleanedText
+                        fullSourceFallback = classificationSource
                     )
                 }
                 "FROM_ACCOUNT" -> {
@@ -440,7 +447,7 @@ object NotificationParser {
                         startMarker = template.fromAccountStart,
                         endMarker = template.fromAccountEnd,
                         fallback = "",
-                        fullSourceFallback = cleanedText,
+                        fullSourceFallback = classificationSource,
                         stripAmountsIfRange = false
                     )
                 }
@@ -452,7 +459,7 @@ object NotificationParser {
                         startMarker = template.toAccountStart,
                         endMarker = template.toAccountEnd,
                         fallback = "",
-                        fullSourceFallback = cleanedText,
+                        fullSourceFallback = classificationSource,
                         stripAmountsIfRange = false
                     )
                 }
@@ -473,7 +480,7 @@ object NotificationParser {
                         startMarker = template.merchantStart,
                         endMarker = template.merchantEnd,
                         fallback = if (mMode == "AUTO") fallbackMerchant else "",
-                        fullSourceFallback = cleanedText,
+                        fullSourceFallback = classificationSource,
                         stripAmountsIfRange = isRangeMode
                     )
                 }
@@ -487,7 +494,7 @@ object NotificationParser {
                             startMarker = template.quantityStart,
                             endMarker = template.quantityEnd,
                             fallback = "",
-                            fullSourceFallback = cleanedText,
+                            fullSourceFallback = classificationSource,
                             stripAmountsIfRange = false
                         )
                         if (q.isNotBlank()) {
