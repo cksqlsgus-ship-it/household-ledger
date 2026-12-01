@@ -220,6 +220,27 @@ object NotificationParser {
         )
     }
 
+    private fun resolveItemPrice(
+        template: ParserTemplate,
+        source: String,
+        fullSourceFallback: String,
+        fallbackAmount: Long
+    ): Long {
+        val mode = template.itemAmountMode.trim().uppercase(Locale.KOREA)
+        if (mode == "AUTO" || mode.isBlank()) {
+            return fallbackAmount
+        }
+        val extracted = extractAmountField(
+            source = source,
+            mode = mode,
+            fixedOrMarker = template.itemAmountValue,
+            startMarker = template.itemAmountStart,
+            endMarker = template.itemAmountEnd,
+            fullSourceFallback = fullSourceFallback
+        )
+        return if (extracted > 0L) extracted else fallbackAmount
+    }
+
     private fun executeTemplatePipeline(
         context: Context,
         template: ParserTemplate,
@@ -305,13 +326,19 @@ object NotificationParser {
                     val hasCustomItemRule = mUpper != "AUTO" && customItem.isNotBlank()
 
                     if (hasCustomItemRule) {
-                        val extractedAmt = extractAmountField(
+                        val baseAmt = extractAmountField(
                             source = workingText,
                             mode = template.amountMode,
                             fixedOrMarker = template.amountValue,
                             startMarker = template.amountStart,
                             endMarker = template.amountEnd,
                             fullSourceFallback = cleanedText
+                        )
+                        val extractedAmt = resolveItemPrice(
+                            template = template,
+                            source = workingText,
+                            fullSourceFallback = cleanedText,
+                            fallbackAmount = baseAmt
                         )
                         itemsArr = JSONArray().apply {
                             put(
@@ -328,7 +355,11 @@ object NotificationParser {
                             totalQuantity = "1개"
                         }
                         if (template.excludeExtractedItems) {
-                            workingText = removeFragments(workingText, listOf(customItem))
+                            workingText = removeFragments(
+                                source = workingText,
+                                fragments = listOf(customItem),
+                                extractedAmounts = listOf(extractedAmt)
+                            )
                         }
                     } else {
                         val extracted = extractMultiItems(
@@ -336,7 +367,34 @@ object NotificationParser {
                             blockEndMarker = template.multiItemBlockEnd.trim(),
                             defaultCategory = resolvedCategory
                         )
-                        itemsArr = extracted.itemsArray
+                        val rawItems = extracted.itemsArray
+                        val finalItems = JSONArray()
+                        val addedAmounts = mutableListOf<Long>()
+
+                        for (idx in 0 until rawItems.length()) {
+                            val itObj = rawItems.optJSONObject(idx) ?: continue
+                            val iName = itObj.optString("name", "")
+                            val iQty = itObj.optInt("qty", 1).coerceAtLeast(1)
+                            val origAmt = itObj.optLong("amount", 0L)
+                            val iCat = itObj.optString("category", resolvedCategory)
+                            val resolvedAmt = resolveItemPrice(
+                                template = template,
+                                source = workingText,
+                                fullSourceFallback = cleanedText,
+                                fallbackAmount = origAmt
+                            )
+                            addedAmounts.add(resolvedAmt)
+                            finalItems.put(
+                                JSONObject().apply {
+                                    put("name", iName)
+                                    put("qty", iQty)
+                                    put("amount", resolvedAmt)
+                                    put("category", iCat)
+                                }
+                            )
+                        }
+                        itemsArr = finalItems
+
                         if (itemsArr.length() > 0) {
                             val lines = mutableListOf<String>()
                             var qtySum = 0
@@ -355,7 +413,11 @@ object NotificationParser {
                             }
                         }
                         if (template.excludeExtractedItems && extracted.consumedFragments.isNotEmpty()) {
-                            workingText = removeFragments(workingText, extracted.consumedFragments)
+                            workingText = removeFragments(
+                                source = workingText,
+                                fragments = extracted.consumedFragments,
+                                extractedAmounts = addedAmounts
+                            )
                         }
                     }
                 }
@@ -400,7 +462,8 @@ object NotificationParser {
                             mMode == "BEFORE" ||
                             mMode == "BETWEEN" ||
                             mMode == "BETWEEN_INCLUDE_END" ||
-                            mMode == "BETWEEN_INCLUSIVE"
+                            mMode == "BETWEEN_INCLUSIVE" ||
+                            mMode == "BETWEEN_INCLUDE_START"
                         )
                     merchant = extractTextField(
                         source = workingText,
@@ -565,20 +628,41 @@ object NotificationParser {
         return MultiItemResult(itemsArr, fragments)
     }
 
-    private fun removeFragments(source: String, fragments: List<String>): String {
-        val fragSet = fragments.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-        if (fragSet.isEmpty()) return source.trim()
+    private fun removeFragments(
+        source: String,
+        fragments: List<String>,
+        extractedAmounts: List<Long> = emptyList()
+    ): String {
+        val fragList = fragments.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val nf = NumberFormat.getNumberInstance(Locale.KOREA)
+        val amtTokens = extractedAmounts
+            .filter { it > 0L }
+            .flatMap { amt ->
+                val formatted = nf.format(amt)
+                listOf("${formatted}원", formatted, "${amt}원", amt.toString())
+            }
+            .distinct()
 
-        val filteredLines = source.lineSequence()
-            .map { it.trim() }
+        if (fragList.isEmpty() && amtTokens.isEmpty()) return source.trim()
+
+        var updated = source
+        for (frag in fragList) {
+            updated = updated.replace(frag, "", ignoreCase = true)
+        }
+        for (tok in amtTokens) {
+            updated = updated.replace(tok, "", ignoreCase = true)
+        }
+
+        val cleanedLines = updated.lineSequence()
+            .map { it.replace(Regex("[ \\t]+"), " ").trim() }
             .filter { it.isNotEmpty() }
-            .filterNot { line -> fragSet.contains(line) }
+            .filterNot { it == ":" || it == "：" || it == "-" || it == "•" }
             .toList()
 
-        return if (filteredLines.isNotEmpty()) {
-            filteredLines.joinToString("\n")
+        return if (cleanedLines.isNotEmpty()) {
+            cleanedLines.joinToString("\n")
         } else {
-            source.trim()
+            ""
         }
     }
 
@@ -745,16 +829,24 @@ object NotificationParser {
             "BETWEEN" -> {
                 val s = startMarker.trim()
                 val e = endMarker.trim()
-                val extracted = sliceBetweenRaw(source, s, e, includeEndMarker = false).ifEmpty {
-                    if (fullSourceFallback.isNotEmpty()) sliceBetweenRaw(fullSourceFallback, s, e, includeEndMarker = false) else ""
+                val extracted = sliceBetweenRaw(source, s, e, includeStartMarker = false, includeEndMarker = false).ifEmpty {
+                    if (fullSourceFallback.isNotEmpty()) sliceBetweenRaw(fullSourceFallback, s, e, includeStartMarker = false, includeEndMarker = false) else ""
                 }
                 extracted.ifEmpty { fallback }
             }
             "BETWEEN_INCLUDE_END", "BETWEEN_INCLUSIVE" -> {
                 val s = startMarker.trim()
                 val e = endMarker.trim()
-                val extracted = sliceBetweenRaw(source, s, e, includeEndMarker = true).ifEmpty {
-                    if (fullSourceFallback.isNotEmpty()) sliceBetweenRaw(fullSourceFallback, s, e, includeEndMarker = true) else ""
+                val extracted = sliceBetweenRaw(source, s, e, includeStartMarker = false, includeEndMarker = true).ifEmpty {
+                    if (fullSourceFallback.isNotEmpty()) sliceBetweenRaw(fullSourceFallback, s, e, includeStartMarker = false, includeEndMarker = true) else ""
+                }
+                extracted.ifEmpty { fallback }
+            }
+            "BETWEEN_INCLUDE_START" -> {
+                val s = startMarker.trim()
+                val e = endMarker.trim()
+                val extracted = sliceBetweenRaw(source, s, e, includeStartMarker = true, includeEndMarker = false).ifEmpty {
+                    if (fullSourceFallback.isNotEmpty()) sliceBetweenRaw(fullSourceFallback, s, e, includeStartMarker = true, includeEndMarker = false) else ""
                 }
                 extracted.ifEmpty { fallback }
             }
@@ -800,12 +892,13 @@ object NotificationParser {
                 }
                 extractLastNumber(sliced.ifEmpty { source })
             }
-            "BETWEEN", "BETWEEN_INCLUDE_END", "BETWEEN_INCLUSIVE" -> {
+            "BETWEEN", "BETWEEN_INCLUDE_END", "BETWEEN_INCLUSIVE", "BETWEEN_INCLUDE_START" -> {
                 val s = startMarker.trim()
                 val e = endMarker.trim()
-                val includeEnd = (cleanMode == "BETWEEN_INCLUDE_END" || cleanMode == "BETWEEN_INCLUSIVE")
-                val sliced = sliceBetweenRaw(source, s, e, includeEndMarker = includeEnd).ifEmpty {
-                    if (fullSourceFallback.isNotEmpty()) sliceBetweenRaw(fullSourceFallback, s, e, includeEndMarker = includeEnd) else ""
+                val incStart = (cleanMode == "BETWEEN_INCLUDE_START")
+                val incEnd = (cleanMode == "BETWEEN_INCLUDE_END" || cleanMode == "BETWEEN_INCLUSIVE")
+                val sliced = sliceBetweenRaw(source, s, e, includeStartMarker = incStart, includeEndMarker = incEnd).ifEmpty {
+                    if (fullSourceFallback.isNotEmpty()) sliceBetweenRaw(fullSourceFallback, s, e, includeStartMarker = incStart, includeEndMarker = incEnd) else ""
                 }
                 extractFirstNumber(sliced.ifEmpty { source })
             }
@@ -836,30 +929,30 @@ object NotificationParser {
         source: String,
         start: String,
         end: String,
+        includeStartMarker: Boolean = false,
         includeEndMarker: Boolean = false
     ): String {
-        val startAfterIdx = if (start.isNotEmpty()) {
-            val sIdx = findMarkerIndex(source, start, 0)
-            if (sIdx < 0) return ""
-            sIdx + start.length
+        val sIdx = if (start.isNotEmpty()) findMarkerIndex(source, start, 0) else 0
+        if (start.isNotEmpty() && sIdx < 0) return ""
+
+        val contentStart = if (start.isNotEmpty()) {
+            if (includeStartMarker) sIdx else sIdx + start.length
         } else {
             0
         }
 
-        val endIdx = if (end.isNotEmpty()) {
-            val eIdx = findMarkerIndex(source, end, startAfterIdx)
-            if (eIdx < 0) return ""
-            if (includeEndMarker) {
-                (eIdx + end.length).coerceAtMost(source.length)
-            } else {
-                eIdx
-            }
+        val searchFrom = if (start.isNotEmpty()) sIdx + start.length else 0
+        val eIdx = if (end.isNotEmpty()) findMarkerIndex(source, end, searchFrom) else source.length
+        if (end.isNotEmpty() && eIdx < 0) return ""
+
+        val contentEnd = if (end.isNotEmpty()) {
+            if (includeEndMarker) (eIdx + end.length).coerceAtMost(source.length) else eIdx
         } else {
             source.length
         }
 
-        if (startAfterIdx < 0 || endIdx < startAfterIdx || endIdx > source.length) return ""
-        return source.substring(startAfterIdx, endIdx).trim()
+        if (contentStart < 0 || contentEnd < contentStart || contentEnd > source.length) return ""
+        return source.substring(contentStart, contentEnd).trim()
     }
 
     private fun parseDigitsToLong(raw: String): Long {
