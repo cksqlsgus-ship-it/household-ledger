@@ -581,7 +581,6 @@ object NotificationParser {
         )
 
         var candidateName = ""
-        var lastAddedAmt = -1L
 
         for (line in lines) {
             if (blockEndMarker.isNotBlank() && line.contains(blockEndMarker, ignoreCase = true)) {
@@ -604,24 +603,20 @@ object NotificationParser {
             if (hasMoney) {
                 val amt = extractFirstNumber(line)
                 if (amt > 0L && candidateName.isNotEmpty()) {
-                    if (amt != lastAddedAmt) {
-                        itemsArr.put(
-                            JSONObject().apply {
-                                put("name", candidateName)
-                                put("qty", 1)
-                                put("amount", amt)
-                                put("category", defaultCategory)
-                            }
-                        )
-                        fragments.add(candidateName)
-                        lastAddedAmt = amt
-                    }
+                    itemsArr.put(
+                        JSONObject().apply {
+                            put("name", candidateName)
+                            put("qty", 1)
+                            put("amount", amt)
+                            put("category", defaultCategory)
+                        }
+                    )
+                    fragments.add(candidateName)
                     fragments.add(line)
                     candidateName = ""
                 }
             } else if (!isPureNumber) {
                 candidateName = line
-                lastAddedAmt = -1L
             }
         }
 
