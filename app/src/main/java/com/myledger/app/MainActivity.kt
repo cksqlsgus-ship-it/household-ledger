@@ -3050,6 +3050,30 @@ class MainActivity : Activity() {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         })
         groupCard.addView(rowNotif)
+
+        // 상단 상태바에 아직 안 지운 알림을 스캔해 인식하는 버튼
+        val scanActiveRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        scanActiveRow.addView(TextView(this).apply {
+            text = "상단에 아직 안 지운 알림을 지금 바로 스캔해 인식합니다."
+            setTextColor(textSecondary)
+            textSize = sp(11.5f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(8)
+            }
+        })
+        scanActiveRow.addView(makePillButton(isDark, "상단 알림 탐색", isActive = granted) {
+            val msg = PaymentNotificationListener.scanActiveNotifications(this)
+            refreshUI()
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+        })
+        groupCard.addView(scanActiveRow)
         groupCard.addView(makeDivider(isDark))
 
         val allowedApps = getAllowedPackages()
