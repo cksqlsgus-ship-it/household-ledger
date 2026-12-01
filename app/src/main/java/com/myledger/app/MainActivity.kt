@@ -71,10 +71,16 @@ class MainActivity : Activity() {
         var category: String
     )
 
-    private data class TripleItemInput(
+    private data class DetailedItemInput(
         val nameEdit: EditText,
+        val qtyEdit: EditText,
         val catSpinner: Spinner,
         val amtEdit: EditText
+    )
+
+    private data class ExcludeRangeDraft(
+        var start: String,
+        var end: String
     )
 
     private data class InstalledAppEntry(
@@ -717,11 +723,13 @@ class MainActivity : Activity() {
                 for (line in itemText.lineSequence().map { it.trim().removePrefix("•").trim() }.filter { it.isNotEmpty() }) {
                     val lineAmt = extractAmountFromText(line).let { if (it > 0L) it else fallbackAmt }
                     val catMatch = NotificationParser.CATEGORIES.firstOrNull { line.startsWith("[$it]") } ?: fallbackCat
+                    val qtyMatch = Regex("\\(([0-9]+)\\s*개\\)").find(line)?.groups?.get(1)?.value?.toIntOrNull() ?: 1
                     val cleanName = line.replace(Regex("^\\[[^\\]]+\\]\\s*"), "")
+                        .replace(Regex("\\([0-9]+\\s*개\\)"), "")
                         .substringBefore(" : ")
                         .trim()
                         .ifEmpty { line }
-                    result.add(SubItemDraft(cleanName, 1, lineAmt, catMatch))
+                    result.add(SubItemDraft(cleanName, qtyMatch.coerceAtLeast(1), lineAmt, catMatch))
                 }
             }
         }
@@ -752,7 +760,8 @@ class MainActivity : Activity() {
     private fun formatSubItemsSummary(items: List<SubItemDraft>): String {
         val nf = NumberFormat.getNumberInstance(Locale.KOREA)
         return items.joinToString("\n") {
-            "• [${it.category}] ${it.name} : ${nf.format(it.amount)}원"
+            val q = it.qty.coerceAtLeast(1)
+            "• [${it.category}] ${it.name} (${q}개) : ${nf.format(it.amount)}원"
         }
     }
 
@@ -764,10 +773,11 @@ class MainActivity : Activity() {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val name = obj.optString("name", "").trim().ifEmpty { "품목 ${i + 1}" }
+                val qty = obj.optInt("qty", 1).coerceAtLeast(1)
                 val cat = obj.optString("category", "기타").ifBlank { "기타" }
                 val amt = obj.optLong("amount", 0L)
                 blocks.add(
-                    "[${i + 1}] $name\n    · 카테고리: $cat\n    · 가격: ${nf.format(amt)}원"
+                    "[${i + 1}] $name\n    · 카테고리: $cat · 수량: ${qty}개\n    · 가격: ${nf.format(amt)}원"
                 )
             }
             if (blocks.isEmpty()) "(없음)" else blocks.joinToString("\n\n")
@@ -3472,7 +3482,7 @@ class MainActivity : Activity() {
             setTypeface(null, Typeface.BOLD)
         })
         tplTitleCol.addView(TextView(this).apply {
-            text = "세부 품목·가격 기준 · 품목 글자 지우기 · 인식 순서 및 미리보기 관리"
+            text = "다중 제외 범위 · 세부 품목/수량/가격 기준 · 미리보기 관리"
             setTextColor(textSecondary)
             textSize = sp(12f)
             setPadding(0, dp(3), 0, 0)
@@ -3951,29 +3961,39 @@ class MainActivity : Activity() {
         return parsed.joinToString(",")
     }
 
-    private fun mergeExcludeWordsWithRange(baseWords: String, rangeStart: String, rangeEnd: String): String {
-        val s = rangeStart.trim()
-        val e = rangeEnd.trim()
+    private fun mergeExcludeWordsWithRanges(baseWords: String, ranges: List<ExcludeRangeDraft>): String {
         val parts = baseWords.split(",", "\n", "|")
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .filterNot { it.contains("~") }
             .toMutableList()
 
-        if (s.isNotEmpty() || e.isNotEmpty()) {
-            parts.add("$s~$e")
+        for (r in ranges) {
+            val s = r.start.trim()
+            val e = r.end.trim()
+            if (s.isNotEmpty() || e.isNotEmpty()) {
+                parts.add("$s~$e")
+            }
         }
         return parts.joinToString(", ")
     }
 
-    private fun extractRangeFromExcludeWords(rawExclude: String): Pair<String, String> {
-        val rangeToken = rawExclude.split(",", "\n", "|")
-            .map { it.trim() }
-            .firstOrNull { it.contains("~") }
-            ?: return "" to ""
-        val idx = rangeToken.indexOf('~')
-        if (idx < 0) return "" to ""
-        return rangeToken.substring(0, idx).trim() to rangeToken.substring(idx + 1).trim()
+    private fun extractRangesFromExcludeWords(rawExclude: String): MutableList<ExcludeRangeDraft> {
+        val result = mutableListOf<ExcludeRangeDraft>()
+        for (tok in rawExclude.split(",", "\n", "|").map { it.trim() }.filter { it.isNotEmpty() }) {
+            val idx = tok.indexOf('~')
+            if (idx >= 0) {
+                val s = tok.substring(0, idx).trim()
+                val e = tok.substring(idx + 1).trim()
+                if (s.isNotEmpty() || e.isNotEmpty()) {
+                    result.add(ExcludeRangeDraft(s, e))
+                }
+            }
+        }
+        if (result.isEmpty()) {
+            result.add(ExcludeRangeDraft("", ""))
+        }
+        return result
     }
 
     private fun formatExcludeWordsWithoutRange(rawExclude: String): String {
@@ -3989,6 +4009,7 @@ class MainActivity : Activity() {
         val labelColor = if (isDark) Color.parseColor("#F5F5F7") else Color.parseColor("#111827")
         val secColor = if (isDark) Color.parseColor("#98989D") else Color.parseColor("#6B7280")
         val sectionBg = if (isDark) Color.parseColor("#232326") else Color.parseColor("#F3F4F6")
+        val subCardBg = if (isDark) Color.parseColor("#1B1B1E") else Color.WHITE
         val previewBoxBg = if (isDark) Color.parseColor("#171719") else Color.WHITE
 
         var savedDialogScrollY = 0
@@ -4077,7 +4098,7 @@ class MainActivity : Activity() {
             }
         }
 
-        val (initExStart, initExEnd) = extractRangeFromExcludeWords(existing?.excludeWords.orEmpty())
+        val excludeRanges = extractRangesFromExcludeWords(existing?.excludeWords.orEmpty())
         val initExWords = formatExcludeWordsWithoutRange(existing?.excludeWords.orEmpty())
 
         val basicCard = makeSectionCard()
@@ -4086,39 +4107,127 @@ class MainActivity : Activity() {
         val includeEdit = addTextEdit(basicCard, "포함 단어 (쉼표 구분)", existing?.includeWords ?: "", "예: 쿠팡, 구매금액, 판매자")
         val excludeEdit = addTextEdit(basicCard, "제외 단어 (해당 줄 제외)", initExWords, "예: 할인금액, 배송비")
 
-        basicCard.addView(TextView(this).apply {
-            text = "제외 범위 (시작 글자 ~ 끝 글자 구간 통째로 지우기)"
+        val rangeHeaderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+                bottomMargin = dp(4)
+            }
+        }
+        rangeHeaderRow.addView(TextView(this).apply {
+            text = "제외 범위 목록 (중간 품목을 피하려면 여러 개 추가)"
             textSize = sp(11.5f)
             setTextColor(secColor)
             setTypeface(null, Typeface.BOLD)
-            setPadding(0, dp(6), 0, dp(2))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
 
-        val excludeRangeRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        val rangeRowsHost = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
         }
-        val exStartEdit = EditText(this).apply {
-            setText(initExStart)
-            hint = "제외 시작 글자"
-            textSize = sp(13f)
-            styleDialogEditText(this, isDark)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                rightMargin = dp(4)
+        val rangeInputPairs = mutableListOf<Pair<EditText, EditText>>()
+
+        fun syncRangeDraftsFromInputs() {
+            for (i in excludeRanges.indices) {
+                if (i < rangeInputPairs.size) {
+                    excludeRanges[i].start = rangeInputPairs[i].first.text.toString()
+                    excludeRanges[i].end = rangeInputPairs[i].second.text.toString()
+                }
             }
         }
-        val exEndEdit = EditText(this).apply {
-            setText(initExEnd)
-            hint = "제외 끝 글자"
-            textSize = sp(13f)
-            styleDialogEditText(this, isDark)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                leftMargin = dp(4)
+
+        fun rebuildExcludeRangeViews() {
+            rangeRowsHost.removeAllViews()
+            rangeInputPairs.clear()
+
+            excludeRanges.forEachIndexed { idx, draft ->
+                val rCard = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = roundBg(subCardBg, 10)
+                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(6) }
+                }
+
+                val topBar = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(4) }
+                }
+                topBar.addView(TextView(this).apply {
+                    text = "제외 범위 ${idx + 1}"
+                    textSize = sp(11f)
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(labelColor)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                if (excludeRanges.size > 1) {
+                    topBar.addView(TextView(this).apply {
+                        text = "삭제"
+                        textSize = sp(11f)
+                        setTypeface(null, Typeface.BOLD)
+                        setTextColor(Color.parseColor("#E56B6F"))
+                        setPadding(dp(8), dp(2), dp(2), dp(2))
+                        setOnClickListener {
+                            syncRangeDraftsFromInputs()
+                            excludeRanges.removeAt(idx)
+                            rebuildExcludeRangeViews()
+                            keepDialogScrollPosition()
+                        }
+                    })
+                }
+                rCard.addView(topBar)
+
+                val excludeRangeRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val exStartEdit = EditText(this).apply {
+                    setText(draft.start)
+                    hint = "제외 시작 글자"
+                    textSize = sp(13f)
+                    styleDialogEditText(this, isDark)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        rightMargin = dp(4)
+                    }
+                }
+                val exEndEdit = EditText(this).apply {
+                    setText(draft.end)
+                    hint = "제외 끝 글자"
+                    textSize = sp(13f)
+                    styleDialogEditText(this, isDark)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        leftMargin = dp(4)
+                    }
+                }
+                excludeRangeRow.addView(exStartEdit)
+                excludeRangeRow.addView(exEndEdit)
+                rCard.addView(excludeRangeRow)
+
+                rangeRowsHost.addView(rCard)
+                rangeInputPairs.add(exStartEdit to exEndEdit)
             }
         }
-        excludeRangeRow.addView(exStartEdit)
-        excludeRangeRow.addView(exEndEdit)
-        basicCard.addView(excludeRangeRow)
+
+        rangeHeaderRow.addView(makePillButton(isDark, "+ 제외 범위 추가", isActive = true) {
+            syncRangeDraftsFromInputs()
+            excludeRanges.add(ExcludeRangeDraft("", ""))
+            rebuildExcludeRangeViews()
+            keepDialogScrollPosition()
+        })
+
+        basicCard.addView(rangeHeaderRow)
+        basicCard.addView(rangeRowsHost)
+        rebuildExcludeRangeViews()
 
         basicCard.addView(TextView(this).apply {
             text = "종류 및 카테고리"
@@ -4431,13 +4540,13 @@ class MainActivity : Activity() {
         parsedResultBox.addView(parsedOutputView)
 
         fun buildDraftTemplate(): ParserTemplate {
+            syncRangeDraftsFromInputs()
             val actionCode = actionKeys.getOrElse(actionSpinner.selectedItemPosition) { "exp" }
             val selectedCat = catSpinner.selectedItem.toString()
             val mappedOrder = koreanOrderToCodes(orderEdit.text.toString().trim())
-            val combinedExWords = mergeExcludeWordsWithRange(
+            val combinedExWords = mergeExcludeWordsWithRanges(
                 baseWords = excludeEdit.text.toString().trim(),
-                rangeStart = exStartEdit.text.toString().trim(),
-                rangeEnd = exEndEdit.text.toString().trim()
+                ranges = excludeRanges
             )
             return ParserTemplate(
                 id = existing?.id ?: "",
@@ -4673,7 +4782,8 @@ class MainActivity : Activity() {
             val categorySummary = formatCardCategorySummary(obj, subItems)
             val flowText = formatPaymentFlowText(obj)
             val subCountText = if (subItems.isNotEmpty()) {
-                "세부 품목 ${subItems.size}개"
+                val totalSubQty = subItems.sumOf { it.qty.coerceAtLeast(1) }
+                "세부 품목 ${subItems.size}종 (총 ${totalSubQty}개)"
             } else {
                 obj.optString("quantity", "").ifBlank { "세부 품목 0개" }
             }
@@ -4854,7 +4964,7 @@ class MainActivity : Activity() {
         val merchantInput = makeInput("제목 / 결제처", "예: 쿠팡, Google Play, 농협 → 토뱅이정현")
         val fromInput = makeInput("보낸 곳 / 결제수단 (선택)", "예: 국민 신용카드, Toss: 이정*")
         val toInput = makeInput("받는 곳 / 입금 계좌 (선택)", "예: 쿠팡 또는 토뱅이정현")
-        val itemInput = makeInput("상세 품목 및 개별 금액 (선택)", "예: • [식비] 바나나 : 5,540원", multiLine = true)
+        val itemInput = makeInput("상세 품목 및 개별 금액 (선택)", "예: • [식비] 바나나 (1개) : 5,540원", multiLine = true)
         val qtyInput = makeInput("총 수량 (선택)", "예: 2개")
         val amountInput = makeInput("합산 금액 (원)", "숫자만 입력", isNumber = true)
 
@@ -5292,7 +5402,7 @@ class MainActivity : Activity() {
         val amtEdit = makeLabeledInput("합산 금액 (원)", oldAmt.toString(), isNumber = true)
 
         container.addView(TextView(this).apply {
-            text = "세부 품목 목록 (품목별 카테고리·금액 지정)"
+            text = "세부 품목 목록 (품목명·수량·카테고리·금액)"
             textSize = sp(12.5f)
             setTextColor(labelColor)
             setTypeface(null, Typeface.BOLD)
@@ -5304,7 +5414,7 @@ class MainActivity : Activity() {
         }
         container.addView(subItemsHost)
 
-        val itemEditsList = mutableListOf<TripleItemInput>()
+        val itemEditsList = mutableListOf<DetailedItemInput>()
 
         fun rebuildSubItemViews() {
             subItemsHost.removeAllViews()
@@ -5349,17 +5459,34 @@ class MainActivity : Activity() {
                 })
                 itemBox.addView(topRow)
 
-                val nameEd = EditText(this).apply {
-                    setText(draft.name)
-                    hint = "품목명"
-                    textSize = sp(13f)
-                    styleDialogEditText(this, isDark)
+                val nameQtyRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT
                     ).apply { bottomMargin = dp(6) }
                 }
-                itemBox.addView(nameEd)
+                val nameEd = EditText(this).apply {
+                    setText(draft.name)
+                    hint = "품목명"
+                    textSize = sp(13f)
+                    styleDialogEditText(this, isDark)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.5f).apply {
+                        rightMargin = dp(6)
+                    }
+                }
+                val qtyEd = EditText(this).apply {
+                    setText(draft.qty.coerceAtLeast(1).toString())
+                    hint = "수량"
+                    textSize = sp(13f)
+                    inputType = InputType.TYPE_CLASS_NUMBER
+                    styleDialogEditText(this, isDark)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.6f)
+                }
+                nameQtyRow.addView(nameEd)
+                nameQtyRow.addView(qtyEd)
+                itemBox.addView(nameQtyRow)
 
                 val catAmtRow = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -5384,7 +5511,7 @@ class MainActivity : Activity() {
                 itemBox.addView(catAmtRow)
 
                 subItemsHost.addView(itemBox)
-                itemEditsList.add(TripleItemInput(nameEd, sCatSp, itemAmtEd))
+                itemEditsList.add(DetailedItemInput(nameEd, qtyEd, sCatSp, itemAmtEd))
             }
         }
 
@@ -5447,10 +5574,11 @@ class MainActivity : Activity() {
                 val collectedItems = mutableListOf<SubItemDraft>()
                 for (q in itemEditsList) {
                     val iName = q.nameEdit.text.toString().trim()
+                    val iQty = q.qtyEdit.text.toString().trim().toIntOrNull()?.coerceAtLeast(1) ?: 1
                     val iCat = q.catSpinner.selectedItem.toString()
                     val iAmt = q.amtEdit.text.toString().trim().toLongOrNull() ?: 0L
                     if (iName.isNotEmpty() || iAmt > 0L) {
-                        collectedItems.add(SubItemDraft(iName.ifEmpty { "세부 품목" }, 1, iAmt, iCat))
+                        collectedItems.add(SubItemDraft(iName.ifEmpty { "세부 품목" }, iQty, iAmt, iCat))
                     }
                 }
 
@@ -5460,7 +5588,12 @@ class MainActivity : Activity() {
 
                 val newItemsJson = serializeSubItems(collectedItems)
                 val newItemText = if (collectedItems.isNotEmpty()) formatSubItemsSummary(collectedItems) else ""
-                val newQtyText = if (collectedItems.isNotEmpty()) "${collectedItems.size}개" else recordObj.optString("quantity", "")
+                val newQtyText = if (collectedItems.isNotEmpty()) {
+                    val totalQty = collectedItems.sumOf { it.qty.coerceAtLeast(1) }
+                    "${totalQty}개"
+                } else {
+                    recordObj.optString("quantity", "")
+                }
                 val newAmt = amtEdit.text.toString().trim().toLongOrNull() ?: oldAmt
                 val newRaw = rawEdit.text.toString().trim()
 
