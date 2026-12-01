@@ -3482,7 +3482,7 @@ class MainActivity : Activity() {
             setTypeface(null, Typeface.BOLD)
         })
         tplTitleCol.addView(TextView(this).apply {
-            text = "다중 제외 범위 · 세부 품목/수량/가격 기준 · 미리보기 관리"
+            text = "다중 제외 범위 · 분류 전용 제외 · 세부 품목/수량/가격 기준"
             setTextColor(textSecondary)
             textSize = sp(12f)
             setPadding(0, dp(3), 0, 0)
@@ -3554,7 +3554,8 @@ class MainActivity : Activity() {
 
                 tCard.addView(TextView(this).apply {
                     val exclPart = if (tpl.excludeWords.isNotBlank()) " / 제외: ${tpl.excludeWords}" else ""
-                    text = "포함: ${tpl.includeWords}$exclPart"
+                    val itemExclPart = if (tpl.itemExcludeWords.isNotBlank()) " / 분류제외: ${tpl.itemExcludeWords}" else ""
+                    text = "포함: ${tpl.includeWords}$exclPart$itemExclPart"
                     setTextColor(textSecondary)
                     textSize = sp(11f)
                     setPadding(0, dp(3), 0, 0)
@@ -4105,7 +4106,7 @@ class MainActivity : Activity() {
         addSectionTitle(basicCard, "1. 기본 조건 및 분류")
         val nameEdit = addTextEdit(basicCard, "규칙 이름", existing?.name ?: "", "예: 쿠팡 다품목 주문")
         val includeEdit = addTextEdit(basicCard, "포함 단어 (쉼표 구분)", existing?.includeWords ?: "", "예: 쿠팡, 구매금액, 판매자")
-        val excludeEdit = addTextEdit(basicCard, "제외 단어 (해당 줄 제외)", initExWords, "예: 할인금액, 배송비")
+        val excludeEdit = addTextEdit(basicCard, "원본 전문 기준 제외 단어 (쉼표 구분)", initExWords, "예: 할인금액, 배송비")
 
         val rangeHeaderRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -4119,7 +4120,7 @@ class MainActivity : Activity() {
             }
         }
         rangeHeaderRow.addView(TextView(this).apply {
-            text = "제외 범위 목록 (중간 품목을 피하려면 여러 개 추가)"
+            text = "원본 전문 기준 제외 범위"
             textSize = sp(11.5f)
             setTextColor(secColor)
             setTypeface(null, Typeface.BOLD)
@@ -4256,7 +4257,14 @@ class MainActivity : Activity() {
         box.addView(basicCard)
 
         val orderCard = makeSectionCard()
-        addSectionTitle(orderCard, "2. 세부 품목 자동 분리 및 인식 순서")
+        addSectionTitle(orderCard, "2. 품목·가격 분류 전용 설정 및 인식 순서")
+
+        val itemExcludeEdit = addTextEdit(
+            orderCard,
+            "분류 전용 제외 단어 (품목·가격 분류 시에만 적용 · 원본 유지)",
+            existing?.itemExcludeWords ?: "",
+            "예: 쿠팡가, 할인금액, 판매자"
+        )
 
         var excludeItemsOn = existing?.excludeExtractedItems ?: true
 
@@ -4507,7 +4515,7 @@ class MainActivity : Activity() {
             ).apply { bottomMargin = dp(8) }
         }
         rawResultBox.addView(TextView(this).apply {
-            text = "원문 (제외/품목 반영 후 남은 본문)"
+            text = "원문 (분류 제외/품목 반영 후 남은 본문)"
             textSize = sp(11.5f)
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#6495ED"))
@@ -4553,6 +4561,7 @@ class MainActivity : Activity() {
                 name = nameEdit.text.toString().trim().ifEmpty { "미리보기 규칙" },
                 includeWords = includeEdit.text.toString().trim(),
                 excludeWords = combinedExWords,
+                itemExcludeWords = itemExcludeEdit.text.toString().trim(),
                 actionType = actionCode,
                 category = selectedCat,
                 multiItemEnabled = true,
