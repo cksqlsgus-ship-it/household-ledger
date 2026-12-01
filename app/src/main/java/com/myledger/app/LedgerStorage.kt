@@ -43,6 +43,10 @@ data class ParserTemplate(
     val itemValue: String = "",
     val itemStart: String = "",
     val itemEnd: String = "",
+    val itemAmountMode: String = "AUTO",
+    val itemAmountValue: String = "",
+    val itemAmountStart: String = "",
+    val itemAmountEnd: String = "",
     val amountMode: String = "FIRST",
     val amountValue: String = "",
     val amountStart: String = "",
@@ -266,6 +270,10 @@ object LedgerStorage {
                         itemValue = obj.optString("itemValue", ""),
                         itemStart = obj.optString("itemStart", ""),
                         itemEnd = obj.optString("itemEnd", ""),
+                        itemAmountMode = obj.optString("itemAmountMode", "AUTO"),
+                        itemAmountValue = obj.optString("itemAmountValue", ""),
+                        itemAmountStart = obj.optString("itemAmountStart", ""),
+                        itemAmountEnd = obj.optString("itemAmountEnd", ""),
                         amountMode = obj.optString("amountMode", "FIRST"),
                         amountValue = obj.optString("amountValue", ""),
                         amountStart = obj.optString("amountStart", ""),
@@ -314,6 +322,10 @@ object LedgerStorage {
                     put("itemValue", t.itemValue)
                     put("itemStart", t.itemStart)
                     put("itemEnd", t.itemEnd)
+                    put("itemAmountMode", t.itemAmountMode)
+                    put("itemAmountValue", t.itemAmountValue)
+                    put("itemAmountStart", t.itemAmountStart)
+                    put("itemAmountEnd", t.itemAmountEnd)
                     put("amountMode", t.amountMode)
                     put("amountValue", t.amountValue)
                     put("amountStart", t.amountStart)
@@ -913,7 +925,6 @@ object LedgerStorage {
         val dateStr = SimpleDateFormat("MM/dd HH:mm", Locale.KOREA).format(Date(ts))
         val records = getRecords(context)
 
-        // 60초 이내에 동일 결제처·금액·유형으로 중복 수신된 알림은 합쳐서 중복 생성 방지
         for (i in 0 until records.length()) {
             val existing = records.optJSONObject(i) ?: continue
             val exTs = existing.optLong("timestamp", 0L)
