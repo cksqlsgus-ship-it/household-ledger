@@ -21,6 +21,7 @@ data class ParserTemplate(
     val name: String,
     val includeWords: String,
     val excludeWords: String,
+    val itemExcludeWords: String = "",
     val actionType: String,
     val category: String,
     val multiItemEnabled: Boolean = true,
@@ -245,6 +246,7 @@ object LedgerStorage {
                         name = obj.optString("name", "규칙 ${i + 1}"),
                         includeWords = obj.optString("includeWords", ""),
                         excludeWords = obj.optString("excludeWords", ""),
+                        itemExcludeWords = obj.optString("itemExcludeWords", ""),
                         actionType = obj.optString("actionType", "exp"),
                         category = obj.optString("category", "기타"),
                         multiItemEnabled = obj.optBoolean("multiItemEnabled", true),
@@ -300,6 +302,7 @@ object LedgerStorage {
                     put("name", t.name)
                     put("includeWords", t.includeWords)
                     put("excludeWords", t.excludeWords)
+                    put("itemExcludeWords", t.itemExcludeWords)
                     put("actionType", t.actionType)
                     put("category", t.category)
                     put("multiItemEnabled", t.multiItemEnabled)
