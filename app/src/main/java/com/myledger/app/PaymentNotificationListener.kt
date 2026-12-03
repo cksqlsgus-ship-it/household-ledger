@@ -173,7 +173,7 @@ class PaymentNotificationListener : NotificationListenerService() {
             ?: extras.getCharSequence("android.text")?.toString()?.trim()
             ?: ""
         val body = if (bigText.isNotEmpty()) bigText else text
-        val ts = if (sbn.postTime > 0L) sbn.postTime else System.currentTimeMillis()
+        val postedTs = if (sbn.postTime > 0L) sbn.postTime else System.currentTimeMillis()
 
         if (title.isEmpty() && body.isEmpty()) return ProcessResult.SKIPPED
 
@@ -186,7 +186,7 @@ class PaymentNotificationListener : NotificationListenerService() {
                 packageName = pkg,
                 title = title,
                 body = body,
-                timestamp = ts
+                timestamp = postedTs
             )
             return ProcessResult.IGNORED
         }
@@ -197,7 +197,7 @@ class PaymentNotificationListener : NotificationListenerService() {
                 packageName = pkg,
                 title = title,
                 body = body,
-                timestamp = ts
+                timestamp = postedTs
             )
             return ProcessResult.UNMATCHED
         }
@@ -209,12 +209,14 @@ class PaymentNotificationListener : NotificationListenerService() {
                 packageName = pkg,
                 title = title,
                 body = body,
-                timestamp = ts
+                timestamp = postedTs
             )
             return ProcessResult.UNMATCHED
         }
 
-        if (isAlreadyRecordedRecently(parsed.merchant, parsed.amount, parsed.type, ts, ignoreTimeWindowMs)) {
+        val effectiveTs = parsed.parsedTimestamp ?: postedTs
+
+        if (isAlreadyRecordedRecently(parsed.merchant, parsed.amount, parsed.type, effectiveTs, ignoreTimeWindowMs)) {
             return ProcessResult.SKIPPED
         }
 
@@ -233,7 +235,7 @@ class PaymentNotificationListener : NotificationListenerService() {
             itemsJson = parsed.itemsJson,
             imagePath = "",
             auto = true,
-            customTimestamp = ts
+            customTimestamp = effectiveTs
         )
         return ProcessResult.SAVED
     }
