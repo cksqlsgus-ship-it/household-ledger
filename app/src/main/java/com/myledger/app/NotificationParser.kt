@@ -326,6 +326,36 @@ object NotificationParser {
         return parseTimeFromSnippet(rawSnippet)
     }
 
+    private fun resolveItemQuantity(
+        template: ParserTemplate,
+        itemText: String,
+        source: String,
+        fullSourceFallback: String,
+        fallbackQty: Int
+    ): Int {
+        val mode = template.itemQuantityMode.trim().uppercase(Locale.KOREA)
+        if (mode == "AUTO" || mode.isBlank()) {
+            return fallbackQty.coerceAtLeast(1)
+        }
+        val extracted = extractTextField(
+            source = source,
+            mode = mode,
+            fixedOrSingle = template.itemQuantityValue,
+            startMarker = template.itemQuantityStart,
+            endMarker = template.itemQuantityEnd,
+            fallback = "",
+            fullSourceFallback = fullSourceFallback,
+            stripAmountsIfRange = false
+        ).trim()
+
+        val parsed = if (extracted.isNotEmpty()) {
+            Regex("([0-9]{1,3})").find(extracted)?.groups?.get(1)?.value?.toIntOrNull() ?: 0
+        } else {
+            extractQuantityFromText(itemText)
+        }
+        return if (parsed in 1..999) parsed else fallbackQty.coerceAtLeast(1)
+    }
+
     private fun resolveItemPrice(
         template: ParserTemplate,
         source: String,
@@ -452,20 +482,27 @@ object NotificationParser {
                             fullSourceFallback = classificationSource,
                             fallbackAmount = baseAmt
                         )
-                        val parsedQty = extractQuantityFromText(customItem).coerceAtLeast(1)
+                        val autoQty = extractQuantityFromText(customItem).coerceAtLeast(1)
+                        val resolvedQty = resolveItemQuantity(
+                            template = template,
+                            itemText = customItem,
+                            source = workingText,
+                            fullSourceFallback = classificationSource,
+                            fallbackQty = autoQty
+                        )
                         itemsArr = JSONArray().apply {
                             put(
                                 JSONObject().apply {
                                     put("name", customItem)
-                                    put("qty", parsedQty)
+                                    put("qty", resolvedQty)
                                     put("amount", extractedAmt)
                                     put("category", resolvedCategory)
                                 }
                             )
                         }
-                        itemSummary = "• [$resolvedCategory] $customItem (${parsedQty}개) : ${nf.format(extractedAmt)}원"
+                        itemSummary = "• [$resolvedCategory] $customItem (${resolvedQty}개) : ${nf.format(extractedAmt)}원"
                         if (totalQuantity.isBlank()) {
-                            totalQuantity = "${parsedQty}개"
+                            totalQuantity = "${resolvedQty}개"
                         }
                         if (template.excludeExtractedItems) {
                             workingText = removeFragments(
@@ -487,9 +524,16 @@ object NotificationParser {
                         for (idx in 0 until rawItems.length()) {
                             val itObj = rawItems.optJSONObject(idx) ?: continue
                             val iName = itObj.optString("name", "")
-                            val iQty = itObj.optInt("qty", 1).coerceAtLeast(1)
+                            val origQty = itObj.optInt("qty", 1).coerceAtLeast(1)
                             val origAmt = itObj.optLong("amount", 0L)
                             val iCat = itObj.optString("category", resolvedCategory)
+                            val resolvedQty = resolveItemQuantity(
+                                template = template,
+                                itemText = iName,
+                                source = workingText,
+                                fullSourceFallback = classificationSource,
+                                fallbackQty = origQty
+                            )
                             val resolvedAmt = resolveItemPrice(
                                 template = template,
                                 source = workingText,
@@ -500,7 +544,7 @@ object NotificationParser {
                             finalItems.put(
                                 JSONObject().apply {
                                     put("name", iName)
-                                    put("qty", iQty)
+                                    put("qty", resolvedQty)
                                     put("amount", resolvedAmt)
                                     put("category", iCat)
                                 }
