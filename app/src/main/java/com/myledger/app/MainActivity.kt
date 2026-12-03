@@ -4025,27 +4025,64 @@ class MainActivity : Activity() {
         val sectionBg = if (isDark) Color.parseColor("#232326") else Color.parseColor("#F3F4F6")
         val subCardBg = if (isDark) Color.parseColor("#1B1B1E") else Color.WHITE
         val previewBoxBg = if (isDark) Color.parseColor("#171719") else Color.WHITE
+        val sidebarBg = if (isDark) Color.parseColor("#161618") else Color.parseColor("#ECECEF")
 
-        var savedDialogScrollY = 0
-        val scroll = ScrollView(this).apply {
-            isFillViewport = true
-            setOnScrollChangeListener { _, _, scrollY, _, _ ->
-                if (scrollY > 0 || savedDialogScrollY == 0) {
-                    savedDialogScrollY = scrollY
-                }
-            }
+        val widthDp = (resources.displayMetrics.widthPixels / resources.displayMetrics.density).toInt()
+        val isWideFoldLayout = widthDp >= 600
+
+        val outerRoot = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(8))
         }
 
-        fun keepDialogScrollPosition() {
-            val targetY = savedDialogScrollY
-            if (targetY > 0) {
-                scroll.post { scroll.scrollTo(0, targetY) }
+        val bodyHost = LinearLayout(this).apply {
+            orientation = if (isWideFoldLayout) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                if (isWideFoldLayout) dp(470) else ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val topTabScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = if (isWideFoldLayout) View.GONE else View.VISIBLE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+        val topTabRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        topTabScroll.addView(topTabRow)
+
+        val sideTabScroll = ScrollView(this).apply {
+            visibility = if (isWideFoldLayout) View.VISIBLE else View.GONE
+            background = roundBg(sidebarBg, 14)
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                dp(126),
+                ViewGroup.LayoutParams.MATCH_PARENT
+            ).apply { rightMargin = dp(10) }
+        }
+        val sideTabList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        sideTabScroll.addView(sideTabList)
+
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            layoutParams = if (isWideFoldLayout) {
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            } else {
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(420))
             }
         }
 
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setPadding(dp(2), dp(2), dp(2), dp(8))
         }
 
         fun makeSectionCard(): LinearLayout {
@@ -4101,25 +4138,41 @@ class MainActivity : Activity() {
             return edit
         }
 
-        fun attachScrollPreserveListener(spinner: Spinner) {
-            spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                    keepDialogScrollPosition()
-                }
-                override fun onNothingSelected(parent: AdapterView<*>?) {
-                    keepDialogScrollPosition()
-                }
-            }
-        }
-
         val excludeRanges = extractRangesFromExcludeWords(existing?.excludeWords.orEmpty())
         val initExWords = formatExcludeWordsWithoutRange(existing?.excludeWords.orEmpty())
 
-        val basicCard = makeSectionCard()
-        addSectionTitle(basicCard, "1. 기본 조건 및 분류")
-        val nameEdit = addTextEdit(basicCard, "규칙 이름", existing?.name ?: "", "예: 쿠팡 다품목 주문")
-        val includeEdit = addTextEdit(basicCard, "포함 단어 (쉼표 구분)", existing?.includeWords ?: "", "예: 쿠팡, 구매금액, 판매자")
-        val excludeEdit = addTextEdit(basicCard, "원본 전문 기준 제외 단어 (쉼표 구분)", initExWords, "예: 할인금액, 배송비")
+        val basicInfoCard = makeSectionCard()
+        addSectionTitle(basicInfoCard, "기본 조건 및 분류")
+        val nameEdit = addTextEdit(basicInfoCard, "규칙 이름", existing?.name ?: "", "예: 쿠팡 다품목 주문")
+        val includeEdit = addTextEdit(basicInfoCard, "포함 단어 (쉼표 구분)", existing?.includeWords ?: "", "예: 쿠팡, 구매금액, 판매자")
+
+        basicInfoCard.addView(TextView(this).apply {
+            text = "종류 및 카테고리"
+            textSize = sp(11.5f)
+            setTextColor(secColor)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, dp(8), 0, dp(3))
+        })
+
+        val actionKeys = listOf("exp", "inc", "trn", "delete")
+        val actionLabels = listOf("- (지출)", "+ (수입)", "⇄ (이체)", "🗑 (자동삭제)")
+        val initActionIdx = actionKeys.indexOf(existing?.actionType ?: "exp").coerceAtLeast(0)
+        val actionSpinner = makeThemedSpinner(isDark, actionLabels, initActionIdx).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) }
+        }
+        basicInfoCard.addView(actionSpinner)
+
+        val catIdx = NotificationParser.CATEGORIES.indexOf(existing?.category ?: "기타").coerceAtLeast(0)
+        val catSpinner = makeThemedSpinner(isDark, NotificationParser.CATEGORIES, catIdx)
+        basicInfoCard.addView(catSpinner)
+        box.addView(basicInfoCard)
+
+        val excludeCard = makeSectionCard()
+        addSectionTitle(excludeCard, "원본 전문 기준 제외 단어 및 범위")
+        val excludeEdit = addTextEdit(excludeCard, "원본 전문 기준 제외 단어 (쉼표 구분)", initExWords, "예: 할인금액, 배송비")
 
         val rangeHeaderRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -4195,7 +4248,6 @@ class MainActivity : Activity() {
                             syncRangeDraftsFromInputs()
                             excludeRanges.removeAt(idx)
                             rebuildExcludeRangeViews()
-                            keepDialogScrollPosition()
                         }
                     })
                 }
@@ -4236,47 +4288,21 @@ class MainActivity : Activity() {
             syncRangeDraftsFromInputs()
             excludeRanges.add(ExcludeRangeDraft("", ""))
             rebuildExcludeRangeViews()
-            keepDialogScrollPosition()
         })
 
-        basicCard.addView(rangeHeaderRow)
-        basicCard.addView(rangeRowsHost)
+        excludeCard.addView(rangeHeaderRow)
+        excludeCard.addView(rangeRowsHost)
         rebuildExcludeRangeViews()
-
-        basicCard.addView(TextView(this).apply {
-            text = "종류 및 카테고리"
-            textSize = sp(11.5f)
-            setTextColor(secColor)
-            setTypeface(null, Typeface.BOLD)
-            setPadding(0, dp(8), 0, dp(3))
-        })
-
-        val actionKeys = listOf("exp", "inc", "trn", "delete")
-        val actionLabels = listOf("- (지출)", "+ (수입)", "⇄ (이체)", "🗑 (자동삭제)")
-        val initActionIdx = actionKeys.indexOf(existing?.actionType ?: "exp").coerceAtLeast(0)
-        val actionSpinner = makeThemedSpinner(isDark, actionLabels, initActionIdx).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(6) }
-        }
-        attachScrollPreserveListener(actionSpinner)
-        basicCard.addView(actionSpinner)
-
-        val catIdx = NotificationParser.CATEGORIES.indexOf(existing?.category ?: "기타").coerceAtLeast(0)
-        val catSpinner = makeThemedSpinner(isDark, NotificationParser.CATEGORIES, catIdx)
-        attachScrollPreserveListener(catSpinner)
-        basicCard.addView(catSpinner)
-        box.addView(basicCard)
+        box.addView(excludeCard)
 
         val orderCard = makeSectionCard()
-        addSectionTitle(orderCard, "2. 품목·가격 분류 전용 설정 및 인식 순서")
+        addSectionTitle(orderCard, "품목·가격 분류 전용 설정 및 인식 순서")
 
         val itemExcludeEdit = addTextEdit(
             orderCard,
             "분류 전용 제외 단어 (품목·가격 분류 시에만 적용 · 원본 유지)",
             existing?.itemExcludeWords ?: "",
-            "예: 쿠팡가, 할인금액, 판매자"
+            "예: 쿠팡가, 고객문의처, 구매상점명"
         )
 
         var excludeItemsOn = existing?.excludeExtractedItems ?: true
@@ -4318,7 +4344,6 @@ class MainActivity : Activity() {
                 else if (isDark) Color.parseColor("#2C2C2E") else Color.parseColor("#E5E5EA"),
                 12
             )
-            keepDialogScrollPosition()
         }
 
         val initialKoreanOrder = orderCodesToKorean(
@@ -4342,13 +4367,12 @@ class MainActivity : Activity() {
             valueHint: String,
             startHint: String,
             endHint: String
-        ): FieldExtractorInputs {
+        ): Pair<LinearLayout, FieldExtractorInputs> {
             val card = makeSectionCard()
             addSectionTitle(card, fieldLabel)
 
             val modeIdx = findModeIndex(options, initialCode)
             val spinner = makeThemedSpinner(isDark, options.map { it.koreanLabel }, modeIdx)
-            attachScrollPreserveListener(spinner)
             card.addView(spinner)
 
             val valueEdit = addTextEdit(card, "고정값 또는 기준 문자", initialValue, valueHint)
@@ -4387,7 +4411,7 @@ class MainActivity : Activity() {
             card.addView(rangeRow)
             box.addView(card)
 
-            return FieldExtractorInputs(options, spinner, valueEdit, startEdit, endEdit)
+            return card to FieldExtractorInputs(options, spinner, valueEdit, startEdit, endEdit)
         }
 
         val textOptions = listOf(
@@ -4433,7 +4457,7 @@ class MainActivity : Activity() {
             ModeOption("BETWEEN_INCLUDE_END", "~사이 시간 (끝 문자 포함)")
         )
 
-        val itemInputs = addExtractorBlock(
+        val (itemCard, itemInputs) = addExtractorBlock(
             fieldLabel = "품목 추가 기준",
             options = textOptions,
             initialCode = existing?.itemMode ?: "AUTO",
@@ -4445,31 +4469,7 @@ class MainActivity : Activity() {
             endHint = "끝 문자 (예: ₩)"
         )
 
-        val itemAmountInputs = addExtractorBlock(
-            fieldLabel = "세부 품목 가격 기준",
-            options = itemAmountOptions,
-            initialCode = existing?.itemAmountMode ?: "AUTO",
-            initialValue = existing?.itemAmountValue ?: "",
-            initialStart = existing?.itemAmountStart ?: "",
-            initialEnd = existing?.itemAmountEnd ?: "",
-            valueHint = "고정 단가(숫자) 또는 ~뒤/~앞 기준 문자",
-            startHint = "시작 문자 (예: 단가)",
-            endHint = "끝 문자 (예: 원)"
-        )
-
-        val amountInputs = addExtractorBlock(
-            fieldLabel = "총 금액 추출",
-            options = amountOptions,
-            initialCode = existing?.amountMode ?: "FIRST",
-            initialValue = existing?.amountValue ?: "",
-            initialStart = existing?.amountStart ?: "",
-            initialEnd = existing?.amountEnd ?: "",
-            valueHint = "고정 금액(숫자) 또는 ~뒤/~앞 기준 문자",
-            startHint = "시작 문자 (예: 합계)",
-            endHint = "끝 문자 (예: 원)"
-        )
-
-        val quantityInputs = addExtractorBlock(
+        val (quantityCard, quantityInputs) = addExtractorBlock(
             fieldLabel = "총 수량 추출",
             options = textOptions,
             initialCode = existing?.quantityMode ?: "AUTO",
@@ -4481,7 +4481,31 @@ class MainActivity : Activity() {
             endHint = "끝 문자 (예: 개)"
         )
 
-        val timeInputs = addExtractorBlock(
+        val (itemAmountCard, itemAmountInputs) = addExtractorBlock(
+            fieldLabel = "세부 품목 가격 기준",
+            options = itemAmountOptions,
+            initialCode = existing?.itemAmountMode ?: "AUTO",
+            initialValue = existing?.itemAmountValue ?: "",
+            initialStart = existing?.itemAmountStart ?: "",
+            initialEnd = existing?.itemAmountEnd ?: "",
+            valueHint = "고정 단가(숫자) 또는 ~뒤/~앞 기준 문자",
+            startHint = "시작 문자 (예: 단가)",
+            endHint = "끝 문자 (예: 원)"
+        )
+
+        val (amountCard, amountInputs) = addExtractorBlock(
+            fieldLabel = "총 금액 추출",
+            options = amountOptions,
+            initialCode = existing?.amountMode ?: "FIRST",
+            initialValue = existing?.amountValue ?: "",
+            initialStart = existing?.amountStart ?: "",
+            initialEnd = existing?.amountEnd ?: "",
+            valueHint = "고정 금액(숫자) 또는 ~뒤/~앞 기준 문자",
+            startHint = "시작 문자 (예: 합계)",
+            endHint = "끝 문자 (예: 원)"
+        )
+
+        val (timeCard, timeInputs) = addExtractorBlock(
             fieldLabel = "알림시간 설정 / 추출",
             options = timeOptions,
             initialCode = existing?.timeMode ?: "AUTO",
@@ -4493,7 +4517,7 @@ class MainActivity : Activity() {
             endHint = "끝 문자"
         )
 
-        val merchantInputs = addExtractorBlock(
+        val (merchantCard, merchantInputs) = addExtractorBlock(
             fieldLabel = "결제처 / 제목 추출",
             options = textOptions,
             initialCode = existing?.merchantMode ?: "AUTO",
@@ -4505,7 +4529,7 @@ class MainActivity : Activity() {
             endHint = "끝 문자"
         )
 
-        val fromAccInputs = addExtractorBlock(
+        val (fromAccCard, fromAccInputs) = addExtractorBlock(
             fieldLabel = "보낸 곳 / 결제수단 추출",
             options = textOptions,
             initialCode = existing?.fromAccountMode ?: "AUTO",
@@ -4517,7 +4541,7 @@ class MainActivity : Activity() {
             endHint = "끝 문자"
         )
 
-        val toAccInputs = addExtractorBlock(
+        val (toAccCard, toAccInputs) = addExtractorBlock(
             fieldLabel = "받는 곳 / 입금 계좌 추출",
             options = textOptions,
             initialCode = existing?.toAccountMode ?: "AUTO",
@@ -4530,7 +4554,7 @@ class MainActivity : Activity() {
         )
 
         val previewCard = makeSectionCard()
-        addSectionTitle(previewCard, "3. 예시 본문 테스트 (원문 vs 추출 결과)")
+        addSectionTitle(previewCard, "예시 본문 테스트 (원문 vs 추출 결과)")
 
         val sampleEdit = addTextEdit(
             previewCard,
@@ -4676,7 +4700,6 @@ class MainActivity : Activity() {
                 append("총 금액: ${nf.format(p.amount)}원 · 총 수량: ${p.totalQuantity.ifEmpty { "-" }}\n\n")
                 append("세부 품목 (품목별 분리):\n$separateItemsText")
             }
-            keepDialogScrollPosition()
         }.apply {
             isFocusableInTouchMode = false
             layoutParams = LinearLayout.LayoutParams(
@@ -4694,8 +4717,8 @@ class MainActivity : Activity() {
         box.addView(previewCard)
 
         var dialogRef: AlertDialog? = null
-        if (existing != null) {
-            box.addView(makePillButton(isDark, "규칙 삭제", isActive = false) {
+        val deleteRuleBtn: TextView? = if (existing != null) {
+            makePillButton(isDark, "규칙 삭제", isActive = false) {
                 LedgerStorage.removeParserTemplate(this@MainActivity, existing.id)
                 dialogRef?.dismiss()
                 refreshUI()
@@ -4706,14 +4729,88 @@ class MainActivity : Activity() {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = dp(4) }
-            })
+            }.also { box.addView(it) }
+        } else {
+            null
         }
 
+        val tabSections: List<Pair<String, List<View>>> = listOf(
+            "기본·조건" to listOf(basicInfoCard),
+            "제외·범위" to listOf(excludeCard),
+            "분류·순서" to listOf(orderCard),
+            "품목·수량" to listOf(itemCard, quantityCard),
+            "품목가격·총액" to listOf(itemAmountCard, amountCard),
+            "알림시간" to listOf(timeCard),
+            "결제처·계좌" to listOf(merchantCard, fromAccCard, toAccCard),
+            "미리보기" to listOfNotNull(previewCard, deleteRuleBtn)
+        )
+
+        var selectedTabIdx = 0
+        val allTabButtons = mutableListOf<TextView>()
+
+        fun applySelectedSectionTab(idx: Int) {
+            selectedTabIdx = idx
+            val activeBg = Color.parseColor("#B93844")
+            val inactiveBg = if (isDark) Color.parseColor("#2C2C2E") else Color.parseColor("#E5E5EA")
+            val inactiveTxt = if (isDark) Color.parseColor("#F5F5F7") else Color.parseColor("#111827")
+
+            allTabButtons.forEachIndexed { bIdx, btn ->
+                val active = (bIdx % tabSections.size == selectedTabIdx)
+                btn.background = roundBg(if (active) activeBg else inactiveBg, if (isWideFoldLayout) 12 else 16)
+                btn.setTextColor(if (active) Color.WHITE else inactiveTxt)
+                btn.setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
+            }
+
+            tabSections.forEachIndexed { sIdx, (_, views) ->
+                val vis = if (sIdx == selectedTabIdx) View.VISIBLE else View.GONE
+                for (v in views) {
+                    v.visibility = vis
+                }
+            }
+            scroll.scrollTo(0, 0)
+        }
+
+        tabSections.forEachIndexed { idx, (tabLabel, _) ->
+            val topBtn = TextView(this).apply {
+                text = tabLabel
+                textSize = sp(12f)
+                gravity = Gravity.CENTER
+                setPadding(dp(11), dp(7), dp(11), dp(7))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = dp(6) }
+                setOnClickListener { applySelectedSectionTab(idx) }
+            }
+            allTabButtons.add(topBtn)
+            topTabRow.addView(topBtn)
+
+            val sideBtn = TextView(this).apply {
+                text = tabLabel
+                textSize = sp(12.5f)
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(11), dp(12), dp(11))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(6) }
+                setOnClickListener { applySelectedSectionTab(idx) }
+            }
+            allTabButtons.add(sideBtn)
+            sideTabList.addView(sideBtn)
+        }
+
+        applySelectedSectionTab(0)
+
         scroll.addView(box)
+        outerRoot.addView(topTabScroll)
+        bodyHost.addView(sideTabScroll)
+        bodyHost.addView(scroll)
+        outerRoot.addView(bodyHost)
 
         dialogRef = AlertDialog.Builder(this, getDialogTheme(isDark))
             .setTitle(if (existing == null) "양식 규칙 추가" else "양식 규칙 수정")
-            .setView(scroll)
+            .setView(outerRoot)
             .setPositiveButton("저장") { _, _ ->
                 val tplName = nameEdit.text.toString().trim()
                 val incWords = includeEdit.text.toString().trim()
