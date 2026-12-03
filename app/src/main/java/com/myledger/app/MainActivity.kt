@@ -4477,6 +4477,18 @@ class MainActivity : Activity() {
             endHint = "끝 문자 (예: ₩)"
         )
 
+        val (itemQuantityCard, itemQuantityInputs) = addExtractorBlock(
+            fieldLabel = "세부 품목 수량 기준",
+            options = textOptions,
+            initialCode = existing?.itemQuantityMode ?: "AUTO",
+            initialValue = existing?.itemQuantityValue ?: "",
+            initialStart = existing?.itemQuantityStart ?: "",
+            initialEnd = existing?.itemQuantityEnd ?: "",
+            valueHint = "고정 수량(예: 2) 또는 ~뒤/~앞 기준 문자",
+            startHint = "시작 문자 (예: 수량:)",
+            endHint = "끝 문자 (예: 개)"
+        )
+
         val (quantityCard, quantityInputs) = addExtractorBlock(
             fieldLabel = "총 수량 추출",
             options = textOptions,
@@ -4651,6 +4663,10 @@ class MainActivity : Activity() {
                 itemValue = itemInputs.valueEdit.text.toString().trim(),
                 itemStart = itemInputs.startEdit.text.toString().trim(),
                 itemEnd = itemInputs.endEdit.text.toString().trim(),
+                itemQuantityMode = getSelectedModeCode(itemQuantityInputs),
+                itemQuantityValue = itemQuantityInputs.valueEdit.text.toString().trim(),
+                itemQuantityStart = itemQuantityInputs.startEdit.text.toString().trim(),
+                itemQuantityEnd = itemQuantityInputs.endEdit.text.toString().trim(),
                 itemAmountMode = getSelectedModeCode(itemAmountInputs),
                 itemAmountValue = itemAmountInputs.valueEdit.text.toString().trim(),
                 itemAmountStart = itemAmountInputs.startEdit.text.toString().trim(),
@@ -4746,7 +4762,7 @@ class MainActivity : Activity() {
             "기본·조건" to listOf(basicInfoCard),
             "제외·범위" to listOf(excludeCard),
             "분류·순서" to listOf(orderCard),
-            "품목·수량" to listOf(itemCard, quantityCard),
+            "품목·수량" to listOf(itemCard, itemQuantityCard, quantityCard),
             "품목가격·총액" to listOf(itemAmountCard, amountCard),
             "알림시간" to listOf(timeCard),
             "결제처·계좌" to listOf(merchantCard, fromAccCard, toAccCard),
@@ -5697,124 +5713,4 @@ class MainActivity : Activity() {
         }
         container.addView(addSubBtn)
 
-        val syncSumBtn = makePillButton(isDark, "세부 품목 합계로 총액 맞추기") {
-            var sum = 0L
-            for (q in itemEditsList) {
-                sum += q.amtEdit.text.toString().trim().toLongOrNull() ?: 0L
-            }
-            if (sum > 0L) {
-                amtEdit.setText(sum.toString())
-                Toast.makeText(this, "합산 금액이 ${nf.format(sum)}원으로 반영되었습니다.", Toast.LENGTH_SHORT).show()
-            }
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(8) }
-        }
-        container.addView(syncSumBtn)
-
-        val rawEdit = makeLabeledInput("원본 알림/영수증 전문", oldRaw, multiLine = true)
-
-        scroll.addView(container)
-
-        AlertDialog.Builder(this, getDialogTheme(isDark))
-            .setTitle("1회 결제 상세 및 세부 품목 정리")
-            .setView(scroll)
-            .setPositiveButton("저장") { _, _ ->
-                val newType = when (typeSpinner.selectedItemPosition) {
-                    1 -> "inc"
-                    2 -> "trn"
-                    else -> "exp"
-                }
-                var newCat = catSpinner.selectedItem.toString()
-                val newFrom = fromEdit.text.toString().trim()
-                val newTo = toEdit.text.toString().trim()
-                var newMerchant = merchantEdit.text.toString().trim().ifEmpty { oldMerchant }
-                if (newType == "trn" && (newFrom != oldFrom || newTo != oldTo) && (newFrom.isNotEmpty() || newTo.isNotEmpty())) {
-                    if (newMerchant.contains("→") || newMerchant.matches(Regex("^[0-9\\-]+$"))) {
-                        newMerchant = "${newFrom.ifEmpty { "출금" }} → ${newTo.ifEmpty { "입금" }}"
-                    }
-                }
-
-                val collectedItems = mutableListOf<SubItemDraft>()
-                for (q in itemEditsList) {
-                    val iName = q.nameEdit.text.toString().trim()
-                    val iQty = q.qtyEdit.text.toString().trim().toIntOrNull()?.coerceAtLeast(1) ?: 1
-                    val iCat = q.catSpinner.selectedItem.toString()
-                    val iAmt = q.amtEdit.text.toString().trim().toLongOrNull() ?: 0L
-                    if (iName.isNotEmpty() || iAmt > 0L) {
-                        collectedItems.add(SubItemDraft(iName.ifEmpty { "세부 품목" }, iQty, iAmt, iCat))
-                    }
-                }
-
-                if (collectedItems.isNotEmpty()) {
-                    newCat = collectedItems.map { it.category }.distinct().joinToString("·")
-                }
-
-                val newItemsJson = serializeSubItems(collectedItems)
-                val newItemText = if (collectedItems.isNotEmpty()) formatSubItemsSummary(collectedItems) else ""
-                val newQtyText = if (collectedItems.isNotEmpty()) {
-                    val totalQty = collectedItems.sumOf { it.qty.coerceAtLeast(1) }
-                    "${totalQty}개"
-                } else {
-                    recordObj.optString("quantity", "")
-                }
-                val newAmt = amtEdit.text.toString().trim().toLongOrNull() ?: oldAmt
-                val newRaw = rawEdit.text.toString().trim()
-
-                LedgerStorage.updateRecord(
-                    context = this,
-                    id = recordId,
-                    type = newType,
-                    category = newCat,
-                    merchant = newMerchant,
-                    fromAccount = newFrom,
-                    toAccount = newTo,
-                    item = newItemText,
-                    quantity = newQtyText,
-                    amount = newAmt,
-                    raw = newRaw,
-                    imagePath = pendingImagePath,
-                    dateStr = editedDateStr,
-                    timestamp = editedTimestamp,
-                    itemsJson = newItemsJson
-                )
-                dialogImageView = null
-                refreshUI()
-            }
-            .setNeutralButton("삭제") { _, _ ->
-                LedgerStorage.deleteRecordById(this, recordId)
-                dialogImageView = null
-                refreshUI()
-            }
-            .setNegativeButton("취소") { _, _ ->
-                dialogImageView = null
-            }
-            .show()
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (resultCode != RESULT_OK) return
-        val uri: Uri = data?.data ?: return
-
-        if (requestCode == REQ_PICK_IMAGE) {
-            try {
-                contentResolver.openInputStream(uri)?.use { input ->
-                    val bmp = BitmapFactory.decodeStream(input)
-                    if (bmp != null) {
-                        val savedPath = LedgerStorage.saveBitmapToFile(this, bmp)
-                        if (savedPath.isNotEmpty()) {
-                            pendingImagePath = savedPath
-                            dialogImageView?.setImageBitmap(bmp)
-                            dialogImageView?.visibility = View.VISIBLE
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-            }
-        }
-    }
-}
+        val syncSumBtn = makePillButton(isDark, "세부 품목 합계로 총
