@@ -4,6 +4,9 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 
 enum class FilterDecision {
@@ -24,7 +27,9 @@ data class ParsedEntry(
     val totalQuantity: String,
     val amount: Long,
     val cleanRawText: String,
-    val itemsJson: String = "[]"
+    val itemsJson: String = "[]",
+    val parsedTimestamp: Long? = null,
+    val parsedDateLabel: String = ""
 )
 
 data class TemplatePreviewResult(
@@ -220,6 +225,107 @@ object NotificationParser {
         )
     }
 
+    private fun parseTimeFromSnippet(rawSnippet: String, baseMillis: Long = System.currentTimeMillis()): Pair<Long?, String> {
+        val snippet = rawSnippet.trim()
+        if (snippet.isEmpty()) return null to ""
+
+        val baseCal = Calendar.getInstance().apply { timeInMillis = baseMillis }
+        var year = baseCal.get(Calendar.YEAR)
+        var month = baseCal.get(Calendar.MONTH)
+        var day = baseCal.get(Calendar.DAY_OF_MONTH)
+        var hasDate = false
+
+        val ymdMatch = Regex("(20[0-9]{2})[./-]\\s*([0-9]{1,2})[./-]\\s*([0-9]{1,2})").find(snippet)
+        if (ymdMatch != null) {
+            val y = ymdMatch.groups[1]?.value?.toIntOrNull()
+            val m = ymdMatch.groups[2]?.value?.toIntOrNull()
+            val d = ymdMatch.groups[3]?.value?.toIntOrNull()
+            if (y != null && m in 1..12 && d in 1..31) {
+                year = y
+                month = m!! - 1
+                day = d!!
+                hasDate = true
+            }
+        } else {
+            val mdMatch = Regex("([0-9]{1,2})\\s*[/월.-]\\s*([0-9]{1,2})\\s*일?").find(snippet)
+            if (mdMatch != null) {
+                val m = mdMatch.groups[1]?.value?.toIntOrNull()
+                val d = mdMatch.groups[2]?.value?.toIntOrNull()
+                if (m in 1..12 && d in 1..31) {
+                    month = m!! - 1
+                    day = d!!
+                    hasDate = true
+                }
+            }
+        }
+
+        var hour = baseCal.get(Calendar.HOUR_OF_DAY)
+        var minute = baseCal.get(Calendar.MINUTE)
+        var hasTime = false
+
+        val amPmMatch = Regex("(오전|오후)\\s*([0-9]{1,2})\\s*[:시]\\s*([0-9]{1,2})?").find(snippet)
+        if (amPmMatch != null) {
+            val period = amPmMatch.groups[1]?.value.orEmpty()
+            var h = amPmMatch.groups[2]?.value?.toIntOrNull() ?: 0
+            val min = amPmMatch.groups[3]?.value?.toIntOrNull() ?: 0
+            if (period == "오후" && h in 1..11) h += 12
+            if (period == "오전" && h == 12) h = 0
+            if (h in 0..23 && min in 0..59) {
+                hour = h
+                minute = min
+                hasTime = true
+            }
+        } else {
+            val hmMatch = Regex("([0-9]{1,2})\\s*[:시]\\s*([0-9]{1,2})").find(snippet)
+            if (hmMatch != null) {
+                val h = hmMatch.groups[1]?.value?.toIntOrNull() ?: -1
+                val min = hmMatch.groups[2]?.value?.toIntOrNull() ?: -1
+                if (h in 0..23 && min in 0..59) {
+                    hour = h
+                    minute = min
+                    hasTime = true
+                }
+            }
+        }
+
+        if (!hasDate && !hasTime) return null to ""
+
+        val targetMillis = Calendar.getInstance().apply {
+            set(Calendar.YEAR, year)
+            set(Calendar.MONTH, month)
+            set(Calendar.DAY_OF_MONTH, day)
+            set(Calendar.HOUR_OF_DAY, hour)
+            set(Calendar.MINUTE, minute)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val formatted = SimpleDateFormat("MM/dd HH:mm", Locale.KOREA).format(Date(targetMillis))
+        return targetMillis to formatted
+    }
+
+    private fun resolveTemplateTime(
+        template: ParserTemplate,
+        source: String,
+        fullSourceFallback: String
+    ): Pair<Long?, String> {
+        val mode = template.timeMode.trim().uppercase(Locale.KOREA)
+        if (mode == "AUTO" || mode.isBlank()) {
+            return null to ""
+        }
+        val rawSnippet = extractTextField(
+            source = source,
+            mode = mode,
+            fixedOrSingle = template.timeValue,
+            startMarker = template.timeStart,
+            endMarker = template.timeEnd,
+            fallback = template.timeValue.trim(),
+            fullSourceFallback = fullSourceFallback,
+            stripAmountsIfRange = false
+        ).trim()
+        return parseTimeFromSnippet(rawSnippet)
+    }
+
     private fun resolveItemPrice(
         template: ParserTemplate,
         source: String,
@@ -283,7 +389,6 @@ object NotificationParser {
             )
         }
 
-        // 2번: 템플릿에서 품목·가격·필드를 분류할 때만 쓰는 제외 단어 적용 (원본 cleanRawText는 cleanedText 유지)
         var workingText = if (template.itemExcludeWords.isNotBlank()) {
             removeExcludedLines(cleanedText, template.itemExcludeWords)
         } else {
@@ -525,6 +630,12 @@ object NotificationParser {
             totalQuantity = "${qSum}개"
         }
 
+        val (customTs, customDateLabel) = resolveTemplateTime(
+            template = template,
+            source = workingText,
+            fullSourceFallback = classificationSource
+        )
+
         val ignCheck = evaluateFilterDecision(context, rawCombined)
         val canSave = (ignCheck != FilterDecision.IGNORE) && amount > 0L
 
@@ -543,7 +654,9 @@ object NotificationParser {
                 totalQuantity = totalQuantity,
                 amount = amount,
                 cleanRawText = cleanedText,
-                itemsJson = itemsArr.toString()
+                itemsJson = itemsArr.toString(),
+                parsedTimestamp = customTs,
+                parsedDateLabel = customDateLabel
             )
         )
     }
