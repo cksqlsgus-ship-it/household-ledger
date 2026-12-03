@@ -4027,19 +4027,27 @@ class MainActivity : Activity() {
         val previewBoxBg = if (isDark) Color.parseColor("#171719") else Color.WHITE
         val sidebarBg = if (isDark) Color.parseColor("#161618") else Color.parseColor("#ECECEF")
 
-        val widthDp = (resources.displayMetrics.widthPixels / resources.displayMetrics.density).toInt()
+        val metrics = resources.displayMetrics
+        val widthDp = (metrics.widthPixels / metrics.density).toInt()
+        val heightDp = (metrics.heightPixels / metrics.density).toInt()
         val isWideFoldLayout = widthDp >= 600
+
+        val bodyHeightPx = dp((heightDp * 0.72f).toInt().coerceAtLeast(360))
 
         val outerRoot = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(10), dp(12), dp(8))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
 
         val bodyHost = LinearLayout(this).apply {
             orientation = if (isWideFoldLayout) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                if (isWideFoldLayout) dp(470) else ViewGroup.LayoutParams.WRAP_CONTENT
+                if (isWideFoldLayout) bodyHeightPx else ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
 
@@ -4062,7 +4070,7 @@ class MainActivity : Activity() {
             background = roundBg(sidebarBg, 14)
             setPadding(dp(6), dp(6), dp(6), dp(6))
             layoutParams = LinearLayout.LayoutParams(
-                dp(126),
+                dp(132),
                 ViewGroup.LayoutParams.MATCH_PARENT
             ).apply { rightMargin = dp(10) }
         }
@@ -4076,7 +4084,7 @@ class MainActivity : Activity() {
             layoutParams = if (isWideFoldLayout) {
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
             } else {
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(420))
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, bodyHeightPx)
             }
         }
 
@@ -4829,7 +4837,13 @@ class MainActivity : Activity() {
                 Toast.makeText(this, "\"$tplName\" 규칙이 저장되었습니다.", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("취소", null)
-            .show()
+            .create()
+
+        dialogRef.show()
+        dialogRef.window?.setLayout(
+            (metrics.widthPixels * 0.96f).toInt(),
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
     }
 
     private fun buildSummaryCard(
