@@ -349,7 +349,7 @@ object NotificationParser {
         ).trim()
 
         val parsed = if (extracted.isNotEmpty()) {
-            Regex("([0-9]{1,3})").find(extracted)?.groups?.get(1)?.value?.toIntOrNull() ?: 0
+            extractIntegerValue(extracted)
         } else {
             extractQuantityFromText(itemText)
         }
@@ -647,7 +647,12 @@ object NotificationParser {
                             stripAmountsIfRange = false
                         )
                         if (q.isNotBlank()) {
-                            totalQuantity = q
+                            val intVal = extractIntegerValue(q)
+                            totalQuantity = if (intVal in 1..999 && !q.endsWith("개") && !q.endsWith("건")) {
+                                "${intVal}개"
+                            } else {
+                                q
+                            }
                         }
                     }
                 }
@@ -710,10 +715,23 @@ object NotificationParser {
         val consumedFragments: List<String>
     )
 
-    private fun extractQuantityFromText(text: String): Int {
-        val m = Regex("(?:수량\\s*[:：]?\\s*)?([0-9]{1,3})\\s*(?:개|건|ea|EA)").find(text)
+    private fun extractIntegerValue(text: String): Int {
+        val m = Regex("([0-9]{1,3})").find(text)
         val n = m?.groups?.get(1)?.value?.toIntOrNull() ?: 0
-        return if (n in 1..999) n else 1
+        return if (n in 1..999) n else 0
+    }
+
+    private fun extractQuantityFromText(text: String): Int {
+        val unitMatch = Regex("(?:수량\\s*[:：]?\\s*)?([0-9]{1,3})\\s*(?:개|건|ea|EA)").find(text)
+        val unitNum = unitMatch?.groups?.get(1)?.value?.toIntOrNull() ?: 0
+        if (unitNum in 1..999) return unitNum
+
+        if (text.contains("원") || Regex("[0-9]{1,3}(?:,[0-9]{3})+").containsMatchIn(text)) {
+            return 1
+        }
+
+        val intNum = extractIntegerValue(text)
+        return if (intNum in 1..999) intNum else 1
     }
 
     private fun extractMultiItems(
@@ -775,6 +793,7 @@ object NotificationParser {
 
             val hasMoney = extractFirstNumber(line) > 0L &&
                 (line.contains("원") || Regex("^[+-]?[0-9]{1,3}(?:,[0-9]{3})+$").matches(line))
+            val isPureIntegerLine = Regex("^[+-]?[0-9]{1,3}$").matches(line)
             val isPureNumber = Regex("^[+-]?[0-9]+(?:\\.[0-9]+)?$").matches(line)
             val isQtyOnlyLine = Regex("^(?:수량\\s*[:：]?\\s*)?[0-9]{1,3}\\s*(?:개|건|ea|EA)$").matches(line)
 
@@ -794,9 +813,16 @@ object NotificationParser {
                     candidateName = ""
                     candidateQty = 1
                 }
-            } else if (isQtyOnlyLine && candidateName.isNotEmpty()) {
-                candidateQty = extractQuantityFromText(line)
+            } else if (isQtyOnlyLine) {
+                val q = extractQuantityFromText(line)
+                if (q in 1..999) candidateQty = q
                 fragments.add(line)
+            } else if (isPureIntegerLine) {
+                val q = line.replace("+", "").toIntOrNull() ?: 0
+                if (q in 1..999) {
+                    candidateQty = q
+                    fragments.add(line)
+                }
             } else if (!isPureNumber) {
                 candidateName = line
                 candidateQty = extractQuantityFromText(line)
