@@ -660,6 +660,12 @@ class MainActivity : Activity() {
             } else {
                 currentItemsJson
             }
+            val newTs = parsed.parsedTimestamp ?: currentTs
+            val newDate = if (parsed.parsedTimestamp != null && parsed.parsedDateLabel.isNotBlank()) {
+                parsed.parsedDateLabel
+            } else {
+                currentDate
+            }
 
             val changed = (parsed.type != currentType) ||
                 (parsed.category != currentCat) ||
@@ -669,7 +675,9 @@ class MainActivity : Activity() {
                 (newItem != currentItem) ||
                 (newQty != currentQty) ||
                 (newAmt != currentAmt) ||
-                (newItemsJson != currentItemsJson)
+                (newItemsJson != currentItemsJson) ||
+                (newTs != currentTs) ||
+                (newDate != currentDate)
 
             if (changed) {
                 LedgerStorage.updateRecord(
@@ -685,8 +693,8 @@ class MainActivity : Activity() {
                     amount = newAmt,
                     raw = rawText,
                     imagePath = currentImg,
-                    dateStr = currentDate,
-                    timestamp = currentTs,
+                    dateStr = newDate,
+                    timestamp = newTs,
                     itemsJson = newItemsJson
                 )
                 updatedCount += 1
@@ -3482,7 +3490,7 @@ class MainActivity : Activity() {
             setTypeface(null, Typeface.BOLD)
         })
         tplTitleCol.addView(TextView(this).apply {
-            text = "다중 제외 범위 · 분류 전용 제외 · 세부 품목/수량/가격 기준"
+            text = "다중 제외 범위 · 분류 전용 제외 · 품목/가격/알림시간 기준"
             setTextColor(textSecondary)
             textSize = sp(12f)
             setPadding(0, dp(3), 0, 0)
@@ -3564,8 +3572,9 @@ class MainActivity : Activity() {
                 tCard.addView(TextView(this).apply {
                     val endMarkDesc = if (tpl.multiItemBlockEnd.isNotBlank()) "끝기준:${tpl.multiItemBlockEnd}" else "자동분리"
                     val exItemDesc = if (tpl.excludeExtractedItems) "품목글자 지우기" else "원문유지"
+                    val timeDesc = if (tpl.timeMode.uppercase(Locale.KOREA) != "AUTO") "시간:${tpl.timeMode}" else "시간:자동"
                     val koOrder = orderCodesToKorean(tpl.extractionOrder)
-                    text = "$endMarkDesc · $exItemDesc · 순서:$koOrder"
+                    text = "$endMarkDesc · $exItemDesc · $timeDesc · 순서:$koOrder"
                     setTextColor(textSecondary)
                     textSize = sp(10.5f)
                     setPadding(0, dp(2), 0, 0)
@@ -3657,6 +3666,8 @@ class MainActivity : Activity() {
                 Toast.makeText(this, "금액 숫자가 없어 자동 기록할 수 없습니다.", Toast.LENGTH_SHORT).show()
                 return@makePillButton
             }
+            val effectiveTs = parsed.parsedTimestamp
+                ?: if (alert.timestamp > 0L) alert.timestamp else System.currentTimeMillis()
             LedgerStorage.addOrMergeRecord(
                 context = this,
                 type = parsed.type,
@@ -3672,7 +3683,7 @@ class MainActivity : Activity() {
                 itemsJson = parsed.itemsJson,
                 imagePath = "",
                 auto = true,
-                customTimestamp = if (alert.timestamp > 0L) alert.timestamp else System.currentTimeMillis()
+                customTimestamp = effectiveTs
             )
             LedgerStorage.removeUnmatchedAlert(this, alert.id)
             dialogRef?.dismiss()
@@ -3733,6 +3744,8 @@ class MainActivity : Activity() {
                 Toast.makeText(this, "금액 숫자가 없어 자동 기록할 수 없습니다.", Toast.LENGTH_SHORT).show()
                 return@makePillButton
             }
+            val effectiveTs = parsed.parsedTimestamp
+                ?: if (ign.timestamp > 0L) ign.timestamp else System.currentTimeMillis()
             LedgerStorage.addOrMergeRecord(
                 context = this,
                 type = parsed.type,
@@ -3748,7 +3761,7 @@ class MainActivity : Activity() {
                 itemsJson = parsed.itemsJson,
                 imagePath = "",
                 auto = true,
-                customTimestamp = if (ign.timestamp > 0L) ign.timestamp else System.currentTimeMillis()
+                customTimestamp = effectiveTs
             )
             LedgerStorage.removeIgnoredAlert(this, ign.id)
             dialogRef?.dismiss()
@@ -4410,6 +4423,16 @@ class MainActivity : Activity() {
             ModeOption("BETWEEN_INCLUDE_END", "~사이 금액 (끝 문자 포함)")
         )
 
+        val timeOptions = listOf(
+            ModeOption("AUTO", "자동 (알림 발생·현재 시간)"),
+            ModeOption("FIXED", "고정 시간"),
+            ModeOption("AFTER", "~뒤 시간"),
+            ModeOption("BEFORE", "~앞 시간"),
+            ModeOption("BETWEEN", "~사이 시간"),
+            ModeOption("BETWEEN_INCLUDE_START", "~사이 시간 (첫 글자 포함)"),
+            ModeOption("BETWEEN_INCLUDE_END", "~사이 시간 (끝 문자 포함)")
+        )
+
         val itemInputs = addExtractorBlock(
             fieldLabel = "품목 추가 기준",
             options = textOptions,
@@ -4456,6 +4479,18 @@ class MainActivity : Activity() {
             valueHint = "고정 수량(예: 1개) 또는 ~뒤/~앞 기준 문자",
             startHint = "시작 문자 (예: 수량:)",
             endHint = "끝 문자 (예: 개)"
+        )
+
+        val timeInputs = addExtractorBlock(
+            fieldLabel = "알림시간 설정 / 추출",
+            options = timeOptions,
+            initialCode = existing?.timeMode ?: "AUTO",
+            initialValue = existing?.timeValue ?: "",
+            initialStart = existing?.timeStart ?: "",
+            initialEnd = existing?.timeEnd ?: "",
+            valueHint = "고정 시각(예: 14:30) 또는 ~뒤/~앞 기준 문자",
+            startHint = "시작 문자 (예: 결제일시)",
+            endHint = "끝 문자"
         )
 
         val merchantInputs = addExtractorBlock(
@@ -4595,7 +4630,11 @@ class MainActivity : Activity() {
                 quantityMode = getSelectedModeCode(quantityInputs),
                 quantityValue = quantityInputs.valueEdit.text.toString().trim(),
                 quantityStart = quantityInputs.startEdit.text.toString().trim(),
-                quantityEnd = quantityInputs.endEdit.text.toString().trim()
+                quantityEnd = quantityInputs.endEdit.text.toString().trim(),
+                timeMode = getSelectedModeCode(timeInputs),
+                timeValue = timeInputs.valueEdit.text.toString().trim(),
+                timeStart = timeInputs.startEdit.text.toString().trim(),
+                timeEnd = timeInputs.endEdit.text.toString().trim()
             )
         }
 
@@ -4620,6 +4659,12 @@ class MainActivity : Activity() {
                 .joinToString(" → ")
                 .ifEmpty { "-" }
 
+            val timeDesc = if (p.parsedDateLabel.isNotBlank()) {
+                "${p.parsedDateLabel} (규칙 지정/추출)"
+            } else {
+                "자동 (알림 발생·현재 시간)"
+            }
+
             val separateItemsText = formatSeparateSubItemsPreview(p.itemsJson, nf)
 
             parsedOutputView.text = buildString {
@@ -4627,6 +4672,7 @@ class MainActivity : Activity() {
                 append("종류/카테고리: ${p.type} / ${p.category}\n")
                 append("결제처/제목: ${p.merchant.ifEmpty { "-" }}\n")
                 append("경로(보낸곳→받는곳): $flowDesc\n")
+                append("알림시간: $timeDesc\n")
                 append("총 금액: ${nf.format(p.amount)}원 · 총 수량: ${p.totalQuantity.ifEmpty { "-" }}\n\n")
                 append("세부 품목 (품목별 분리):\n$separateItemsText")
             }
