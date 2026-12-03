@@ -44,6 +44,10 @@ data class ParserTemplate(
     val itemValue: String = "",
     val itemStart: String = "",
     val itemEnd: String = "",
+    val itemQuantityMode: String = "AUTO",
+    val itemQuantityValue: String = "",
+    val itemQuantityStart: String = "",
+    val itemQuantityEnd: String = "",
     val itemAmountMode: String = "AUTO",
     val itemAmountValue: String = "",
     val itemAmountStart: String = "",
@@ -276,6 +280,10 @@ object LedgerStorage {
                         itemValue = obj.optString("itemValue", ""),
                         itemStart = obj.optString("itemStart", ""),
                         itemEnd = obj.optString("itemEnd", ""),
+                        itemQuantityMode = obj.optString("itemQuantityMode", "AUTO"),
+                        itemQuantityValue = obj.optString("itemQuantityValue", ""),
+                        itemQuantityStart = obj.optString("itemQuantityStart", ""),
+                        itemQuantityEnd = obj.optString("itemQuantityEnd", ""),
                         itemAmountMode = obj.optString("itemAmountMode", "AUTO"),
                         itemAmountValue = obj.optString("itemAmountValue", ""),
                         itemAmountStart = obj.optString("itemAmountStart", ""),
@@ -333,6 +341,10 @@ object LedgerStorage {
                     put("itemValue", t.itemValue)
                     put("itemStart", t.itemStart)
                     put("itemEnd", t.itemEnd)
+                    put("itemQuantityMode", t.itemQuantityMode)
+                    put("itemQuantityValue", t.itemQuantityValue)
+                    put("itemQuantityStart", t.itemQuantityStart)
+                    put("itemQuantityEnd", t.itemQuantityEnd)
                     put("itemAmountMode", t.itemAmountMode)
                     put("itemAmountValue", t.itemAmountValue)
                     put("itemAmountStart", t.itemAmountStart)
