@@ -55,7 +55,11 @@ data class ParserTemplate(
     val quantityMode: String = "AUTO",
     val quantityValue: String = "",
     val quantityStart: String = "",
-    val quantityEnd: String = ""
+    val quantityEnd: String = "",
+    val timeMode: String = "AUTO",
+    val timeValue: String = "",
+    val timeStart: String = "",
+    val timeEnd: String = ""
 )
 
 data class UnmatchedAlertItem(
@@ -283,7 +287,11 @@ object LedgerStorage {
                         quantityMode = obj.optString("quantityMode", "AUTO"),
                         quantityValue = obj.optString("quantityValue", ""),
                         quantityStart = obj.optString("quantityStart", ""),
-                        quantityEnd = obj.optString("quantityEnd", "")
+                        quantityEnd = obj.optString("quantityEnd", ""),
+                        timeMode = obj.optString("timeMode", "AUTO"),
+                        timeValue = obj.optString("timeValue", ""),
+                        timeStart = obj.optString("timeStart", ""),
+                        timeEnd = obj.optString("timeEnd", "")
                     )
                 )
             }
@@ -337,6 +345,10 @@ object LedgerStorage {
                     put("quantityValue", t.quantityValue)
                     put("quantityStart", t.quantityStart)
                     put("quantityEnd", t.quantityEnd)
+                    put("timeMode", t.timeMode)
+                    put("timeValue", t.timeValue)
+                    put("timeStart", t.timeStart)
+                    put("timeEnd", t.timeEnd)
                 }
             )
         }
@@ -519,6 +531,8 @@ object LedgerStorage {
                 FilterDecision.PASS -> {
                     val parsed = NotificationParser.parse(context, item.title, item.body)
                     if (parsed.shouldSave && parsed.amount > 0L) {
+                        val effectiveTs = parsed.parsedTimestamp
+                            ?: if (item.timestamp > 0L) item.timestamp else System.currentTimeMillis()
                         addOrMergeRecord(
                             context = context,
                             type = parsed.type,
@@ -534,7 +548,7 @@ object LedgerStorage {
                             itemsJson = parsed.itemsJson,
                             imagePath = "",
                             auto = true,
-                            customTimestamp = if (item.timestamp > 0L) item.timestamp else System.currentTimeMillis()
+                            customTimestamp = effectiveTs
                         )
                         promoted += 1
                     } else {
