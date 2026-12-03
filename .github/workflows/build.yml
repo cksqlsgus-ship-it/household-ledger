@@ -71,9 +71,9 @@ jobs:
           cat << 'EOF' > settings.gradle
           pluginManagement {
               repositories {
-                  gradlePluginPortal()
                   google()
                   mavenCentral()
+                  gradlePluginPortal()
               }
           }
           dependencyResolutionManagement {
@@ -89,8 +89,8 @@ jobs:
 
           cat << 'EOF' > build.gradle
           plugins {
-              id 'com.android.application' version '8.5.0' apply false
-              id 'org.jetbrains.kotlin.android' version '1.9.22' apply false
+              id 'com.android.application' version '8.5.2' apply false
+              id 'org.jetbrains.kotlin.android' version '1.9.24' apply false
           }
           EOF
 
