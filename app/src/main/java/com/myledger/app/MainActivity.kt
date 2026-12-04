@@ -3490,7 +3490,7 @@ class MainActivity : Activity() {
             setTypeface(null, Typeface.BOLD)
         })
         tplTitleCol.addView(TextView(this).apply {
-            text = "다중 제외 범위 · 분류 전용 제외 · 품목/가격/알림시간 기준"
+            text = "다중 제외 범위 · 분류 전용 제외 · 품목/수량/가격/알림시간 기준"
             setTextColor(textSecondary)
             textSize = sp(12f)
             setPadding(0, dp(3), 0, 0)
@@ -3919,31 +3919,31 @@ class MainActivity : Activity() {
         return inputs.options.getOrElse(pos) { inputs.options.first() }.code
     }
 
-    private fun orderCodesToKorean(rawOrder: String): String {
-        val map = mapOf(
-            "ITEMS" to "세부품목",
-            "AMOUNT" to "총금액",
-            "FROM_ACCOUNT" to "보낸곳",
-            "TO_ACCOUNT" to "받는곳",
-            "MERCHANT" to "결제처",
-            "QUANTITY" to "총수량"
-        )
-        return rawOrder.split(",", "\n", "|")
-            .map { it.trim().uppercase(Locale.KOREA) }
-            .filter { it.isNotEmpty() }
-            .distinct()
-            .map { map[it] ?: it }
-            .joinToString(", ")
-    }
-
-    private fun koreanOrderToCodes(rawOrder: String): String {
+    private fun normalizeExtractionOrderCodes(rawOrder: String): List<String> {
         val reverseMap = mapOf(
             "ITEMS" to "ITEMS",
             "세부품목" to "ITEMS",
             "품목" to "ITEMS",
+            "ITEM_QUANTITY" to "ITEM_QUANTITY",
+            "세부품목수량" to "ITEM_QUANTITY",
+            "품목수량" to "ITEM_QUANTITY",
+            "ITEM_AMOUNT" to "ITEM_AMOUNT",
+            "세부품목가격" to "ITEM_AMOUNT",
+            "세부품목금액" to "ITEM_AMOUNT",
+            "품목가격" to "ITEM_AMOUNT",
+            "품목금액" to "ITEM_AMOUNT",
             "AMOUNT" to "AMOUNT",
             "총금액" to "AMOUNT",
             "금액" to "AMOUNT",
+            "QUANTITY" to "QUANTITY",
+            "총수량" to "QUANTITY",
+            "수량" to "QUANTITY",
+            "TIME" to "TIME",
+            "알림시간" to "TIME",
+            "시간" to "TIME",
+            "MERCHANT" to "MERCHANT",
+            "결제처" to "MERCHANT",
+            "제목" to "MERCHANT",
             "FROM_ACCOUNT" to "FROM_ACCOUNT",
             "보낸곳" to "FROM_ACCOUNT",
             "결제수단" to "FROM_ACCOUNT",
@@ -3951,28 +3951,37 @@ class MainActivity : Activity() {
             "TO_ACCOUNT" to "TO_ACCOUNT",
             "받는곳" to "TO_ACCOUNT",
             "입금계좌" to "TO_ACCOUNT",
-            "입금" to "TO_ACCOUNT",
-            "MERCHANT" to "MERCHANT",
-            "결제처" to "MERCHANT",
-            "제목" to "MERCHANT",
-            "QUANTITY" to "QUANTITY",
-            "총수량" to "QUANTITY",
-            "수량" to "QUANTITY"
+            "입금" to "TO_ACCOUNT"
         )
-        val defaultSteps = listOf("ITEMS", "AMOUNT", "FROM_ACCOUNT", "TO_ACCOUNT", "MERCHANT", "QUANTITY")
         val parsed = rawOrder.split(",", "\n", "|")
-            .map { token ->
+            .mapNotNull { token ->
                 val clean = token.trim()
                 reverseMap[clean] ?: reverseMap[clean.uppercase(Locale.KOREA)]
             }
-            .filterNotNull()
             .distinct()
             .toMutableList()
 
-        for (step in defaultSteps) {
+        for (step in NotificationParser.DEFAULT_EXTRACTION_ORDER) {
             if (!parsed.contains(step)) parsed.add(step)
         }
-        return parsed.joinToString(",")
+        return parsed
+    }
+
+    private fun orderCodesToKorean(rawOrder: String): String {
+        val map = mapOf(
+            "ITEMS" to "세부품목",
+            "ITEM_QUANTITY" to "세부품목수량",
+            "ITEM_AMOUNT" to "세부품목가격",
+            "AMOUNT" to "총금액",
+            "QUANTITY" to "총수량",
+            "TIME" to "알림시간",
+            "MERCHANT" to "결제처",
+            "FROM_ACCOUNT" to "보낸곳",
+            "TO_ACCOUNT" to "받는곳"
+        )
+        return normalizeExtractionOrderCodes(rawOrder)
+            .map { map[it] ?: it }
+            .joinToString(", ")
     }
 
     private fun mergeExcludeWordsWithRanges(baseWords: String, ranges: List<ExcludeRangeDraft>): String {
@@ -4338,7 +4347,7 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
                 topMargin = dp(8)
-                bottomMargin = dp(4)
+                bottomMargin = dp(8)
             }
         }
         orderCard.addView(excludeItemsBtnView)
@@ -4354,15 +4363,85 @@ class MainActivity : Activity() {
             )
         }
 
-        val initialKoreanOrder = orderCodesToKorean(
-            existing?.extractionOrder ?: "ITEMS,AMOUNT,FROM_ACCOUNT,TO_ACCOUNT,MERCHANT,QUANTITY"
+        orderCard.addView(TextView(this).apply {
+            text = "인식 순서 (1순위 ~ 9순위 선택 · 중복 선택 시 자동 자리 바꿈)"
+            textSize = sp(11.5f)
+            setTextColor(secColor)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, dp(4), 0, dp(6))
+        })
+
+        val orderOptionChoices = listOf(
+            ModeOption("ITEMS", "세부품목"),
+            ModeOption("ITEM_QUANTITY", "세부품목수량"),
+            ModeOption("ITEM_AMOUNT", "세부품목가격"),
+            ModeOption("AMOUNT", "총금액"),
+            ModeOption("QUANTITY", "총수량"),
+            ModeOption("TIME", "알림시간"),
+            ModeOption("MERCHANT", "결제처"),
+            ModeOption("FROM_ACCOUNT", "보낸곳"),
+            ModeOption("TO_ACCOUNT", "받는곳")
         )
-        val orderEdit = addTextEdit(
-            orderCard,
-            "인식 순서 (세부품목, 총금액, 보낸곳, 받는곳, 결제처, 총수량)",
-            initialKoreanOrder,
-            "예: 세부품목, 총금액, 결제처, 총수량"
+        val orderLabelsList = orderOptionChoices.map { it.koreanLabel }
+        val initialOrderCodes = normalizeExtractionOrderCodes(
+            existing?.extractionOrder ?: NotificationParser.DEFAULT_EXTRACTION_ORDER.joinToString(",")
         )
+
+        val orderSpinners = mutableListOf<Spinner>()
+        var isSwappingOrder = false
+
+        orderOptionChoices.indices.forEach { slotIdx ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(6) }
+            }
+
+            row.addView(TextView(this).apply {
+                text = "${slotIdx + 1}순위"
+                textSize = sp(12f)
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(labelColor)
+                layoutParams = LinearLayout.LayoutParams(dp(54), ViewGroup.LayoutParams.WRAP_CONTENT)
+            })
+
+            val initCode = initialOrderCodes.getOrElse(slotIdx) { orderOptionChoices[slotIdx].code }
+            val initChoiceIdx = orderOptionChoices.indexOfFirst { it.code == initCode }.coerceAtLeast(0)
+            val spn = makeThemedSpinner(isDark, orderLabelsList, initChoiceIdx).apply {
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            orderSpinners.add(spn)
+            row.addView(spn)
+            orderCard.addView(row)
+        }
+
+        orderSpinners.forEachIndexed { slotIdx, spn ->
+            spn.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    if (isSwappingOrder) return
+                    val duplicateIdx = orderSpinners.indexOfFirst { other ->
+                        other !== spn && other.selectedItemPosition == position
+                    }
+                    if (duplicateIdx >= 0) {
+                        val usedSet = orderSpinners.mapIndexedNotNull { i, s ->
+                            if (i == duplicateIdx) null else s.selectedItemPosition
+                        }.toSet()
+                        val missingChoiceIdx = orderOptionChoices.indices.firstOrNull { !usedSet.contains(it) }
+                        if (missingChoiceIdx != null) {
+                            isSwappingOrder = true
+                            orderSpinners[duplicateIdx].setSelection(missingChoiceIdx)
+                            isSwappingOrder = false
+                        }
+                    }
+                }
+
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
+            }
+        }
+
         box.addView(orderCard)
 
         fun addExtractorBlock(
@@ -4466,15 +4545,27 @@ class MainActivity : Activity() {
         )
 
         val (itemCard, itemInputs) = addExtractorBlock(
-            fieldLabel = "품목 추가 기준",
+            fieldLabel = "품목 추가 기준 (같은 기준으로 반복 추출)",
             options = textOptions,
             initialCode = existing?.itemMode ?: "AUTO",
             initialValue = existing?.itemValue ?: "",
             initialStart = existing?.itemStart ?: "",
             initialEnd = existing?.itemEnd ?: "",
             valueHint = "고정 품목명 또는 ~뒤/~앞 기준 문자",
-            startHint = "시작 문자 (예: 품목:)",
-            endHint = "끝 문자 (예: ₩)"
+            startHint = "시작 문자 (예: 쿠팡(주))",
+            endHint = "끝 문자 (예: 개)"
+        )
+
+        val (itemQuantityCard, itemQuantityInputs) = addExtractorBlock(
+            fieldLabel = "세부 품목 수량 기준",
+            options = textOptions,
+            initialCode = existing?.itemQuantityMode ?: "AUTO",
+            initialValue = existing?.itemQuantityValue ?: "",
+            initialStart = existing?.itemQuantityStart ?: "",
+            initialEnd = existing?.itemQuantityEnd ?: "",
+            valueHint = "고정 수량(예: 2) 또는 ~뒤/~앞 기준 문자",
+            startHint = "시작 문자 (예: 원)",
+            endHint = "끝 문자 (예: 원)"
         )
 
         val (quantityCard, quantityInputs) = addExtractorBlock(
@@ -4497,7 +4588,7 @@ class MainActivity : Activity() {
             initialStart = existing?.itemAmountStart ?: "",
             initialEnd = existing?.itemAmountEnd ?: "",
             valueHint = "고정 단가(숫자) 또는 ~뒤/~앞 기준 문자",
-            startHint = "시작 문자 (예: 단가)",
+            startHint = "시작 문자 (예: 개)",
             endHint = "끝 문자 (예: 원)"
         )
 
@@ -4509,7 +4600,7 @@ class MainActivity : Activity() {
             initialStart = existing?.amountStart ?: "",
             initialEnd = existing?.amountEnd ?: "",
             valueHint = "고정 금액(숫자) 또는 ~뒤/~앞 기준 문자",
-            startHint = "시작 문자 (예: 합계)",
+            startHint = "시작 문자 (예: 총 결제금액)",
             endHint = "끝 문자 (예: 원)"
         )
 
@@ -4614,11 +4705,18 @@ class MainActivity : Activity() {
         }
         parsedResultBox.addView(parsedOutputView)
 
+        fun collectSelectedOrderCodes(): String {
+            return orderSpinners
+                .map { spn -> orderOptionChoices.getOrElse(spn.selectedItemPosition) { orderOptionChoices.first() }.code }
+                .distinct()
+                .joinToString(",")
+        }
+
         fun buildDraftTemplate(): ParserTemplate {
             syncRangeDraftsFromInputs()
             val actionCode = actionKeys.getOrElse(actionSpinner.selectedItemPosition) { "exp" }
             val selectedCat = catSpinner.selectedItem.toString()
-            val mappedOrder = koreanOrderToCodes(orderEdit.text.toString().trim())
+            val mappedOrder = collectSelectedOrderCodes()
             val combinedExWords = mergeExcludeWordsWithRanges(
                 baseWords = excludeEdit.text.toString().trim(),
                 ranges = excludeRanges
@@ -4651,6 +4749,10 @@ class MainActivity : Activity() {
                 itemValue = itemInputs.valueEdit.text.toString().trim(),
                 itemStart = itemInputs.startEdit.text.toString().trim(),
                 itemEnd = itemInputs.endEdit.text.toString().trim(),
+                itemQuantityMode = getSelectedModeCode(itemQuantityInputs),
+                itemQuantityValue = itemQuantityInputs.valueEdit.text.toString().trim(),
+                itemQuantityStart = itemQuantityInputs.startEdit.text.toString().trim(),
+                itemQuantityEnd = itemQuantityInputs.endEdit.text.toString().trim(),
                 itemAmountMode = getSelectedModeCode(itemAmountInputs),
                 itemAmountValue = itemAmountInputs.valueEdit.text.toString().trim(),
                 itemAmountStart = itemAmountInputs.startEdit.text.toString().trim(),
@@ -4746,7 +4848,7 @@ class MainActivity : Activity() {
             "기본·조건" to listOf(basicInfoCard),
             "제외·범위" to listOf(excludeCard),
             "분류·순서" to listOf(orderCard),
-            "품목·수량" to listOf(itemCard, quantityCard),
+            "품목·수량" to listOf(itemCard, itemQuantityCard, quantityCard),
             "품목가격·총액" to listOf(itemAmountCard, amountCard),
             "알림시간" to listOf(timeCard),
             "결제처·계좌" to listOf(merchantCard, fromAccCard, toAccCard),
@@ -4754,7 +4856,11 @@ class MainActivity : Activity() {
         )
 
         var selectedTabIdx = 0
-        val allTabButtons = mutableListOf<TextView>()
+        val topTabButtons = mutableListOf<TextView>()
+        val sideTabButtons = mutableListOf<TextView>()
+
+        topTabRow.removeAllViews()
+        sideTabList.removeAllViews()
 
         fun applySelectedSectionTab(idx: Int) {
             selectedTabIdx = idx
@@ -4762,9 +4868,16 @@ class MainActivity : Activity() {
             val inactiveBg = if (isDark) Color.parseColor("#2C2C2E") else Color.parseColor("#E5E5EA")
             val inactiveTxt = if (isDark) Color.parseColor("#F5F5F7") else Color.parseColor("#111827")
 
-            allTabButtons.forEachIndexed { bIdx, btn ->
-                val active = (bIdx % tabSections.size == selectedTabIdx)
-                btn.background = roundBg(if (active) activeBg else inactiveBg, if (isWideFoldLayout) 12 else 16)
+            topTabButtons.forEachIndexed { bIdx, btn ->
+                val active = (bIdx == selectedTabIdx)
+                btn.background = roundBg(if (active) activeBg else inactiveBg, 16)
+                btn.setTextColor(if (active) Color.WHITE else inactiveTxt)
+                btn.setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
+            }
+
+            sideTabButtons.forEachIndexed { bIdx, btn ->
+                val active = (bIdx == selectedTabIdx)
+                btn.background = roundBg(if (active) activeBg else inactiveBg, 12)
                 btn.setTextColor(if (active) Color.WHITE else inactiveTxt)
                 btn.setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
             }
@@ -4790,7 +4903,7 @@ class MainActivity : Activity() {
                 ).apply { rightMargin = dp(6) }
                 setOnClickListener { applySelectedSectionTab(idx) }
             }
-            allTabButtons.add(topBtn)
+            topTabButtons.add(topBtn)
             topTabRow.addView(topBtn)
 
             val sideBtn = TextView(this).apply {
@@ -4804,7 +4917,7 @@ class MainActivity : Activity() {
                 ).apply { bottomMargin = dp(6) }
                 setOnClickListener { applySelectedSectionTab(idx) }
             }
-            allTabButtons.add(sideBtn)
+            sideTabButtons.add(sideBtn)
             sideTabList.addView(sideBtn)
         }
 
