@@ -436,10 +436,17 @@ object NotificationParser {
                     source.length
                 }
 
-                if (contentEnd <= contentStart) return null
-                val chunk = source.substring(contentStart, contentEnd).trim()
-                if (chunk.isEmpty()) return null
-                return MatchSpan(chunk, contentStart, contentEnd)
+                var trimmedStart = contentStart
+                var trimmedEnd = contentEnd
+                while (trimmedStart < trimmedEnd && source[trimmedStart].isWhitespace()) {
+                    trimmedStart++
+                }
+                while (trimmedEnd > trimmedStart && source[trimmedEnd - 1].isWhitespace()) {
+                    trimmedEnd--
+                }
+                if (trimmedEnd <= trimmedStart) return null
+                val chunk = source.substring(trimmedStart, trimmedEnd)
+                return MatchSpan(chunk, trimmedStart, trimmedEnd)
             }
             else -> return null
         }
