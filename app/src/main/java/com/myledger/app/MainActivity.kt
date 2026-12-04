@@ -3490,7 +3490,7 @@ class MainActivity : Activity() {
             setTypeface(null, Typeface.BOLD)
         })
         tplTitleCol.addView(TextView(this).apply {
-            text = "다중 제외 범위 · 분류 전용 제외 · 품목/수량/가격/알림시간 기준"
+            text = "다중 제외 범위 · 분류 전용 제외 · 품목/가격/알림시간 기준"
             setTextColor(textSecondary)
             textSize = sp(12f)
             setPadding(0, dp(3), 0, 0)
@@ -4477,18 +4477,6 @@ class MainActivity : Activity() {
             endHint = "끝 문자 (예: ₩)"
         )
 
-        val (itemQuantityCard, itemQuantityInputs) = addExtractorBlock(
-            fieldLabel = "세부 품목 수량 기준",
-            options = textOptions,
-            initialCode = existing?.itemQuantityMode ?: "AUTO",
-            initialValue = existing?.itemQuantityValue ?: "",
-            initialStart = existing?.itemQuantityStart ?: "",
-            initialEnd = existing?.itemQuantityEnd ?: "",
-            valueHint = "고정 수량(예: 2) 또는 ~뒤/~앞 기준 문자",
-            startHint = "시작 문자 (예: 수량:)",
-            endHint = "끝 문자 (예: 개)"
-        )
-
         val (quantityCard, quantityInputs) = addExtractorBlock(
             fieldLabel = "총 수량 추출",
             options = textOptions,
@@ -4663,10 +4651,6 @@ class MainActivity : Activity() {
                 itemValue = itemInputs.valueEdit.text.toString().trim(),
                 itemStart = itemInputs.startEdit.text.toString().trim(),
                 itemEnd = itemInputs.endEdit.text.toString().trim(),
-                itemQuantityMode = getSelectedModeCode(itemQuantityInputs),
-                itemQuantityValue = itemQuantityInputs.valueEdit.text.toString().trim(),
-                itemQuantityStart = itemQuantityInputs.startEdit.text.toString().trim(),
-                itemQuantityEnd = itemQuantityInputs.endEdit.text.toString().trim(),
                 itemAmountMode = getSelectedModeCode(itemAmountInputs),
                 itemAmountValue = itemAmountInputs.valueEdit.text.toString().trim(),
                 itemAmountStart = itemAmountInputs.startEdit.text.toString().trim(),
@@ -4762,7 +4746,7 @@ class MainActivity : Activity() {
             "기본·조건" to listOf(basicInfoCard),
             "제외·범위" to listOf(excludeCard),
             "분류·순서" to listOf(orderCard),
-            "품목·수량" to listOf(itemCard, itemQuantityCard, quantityCard),
+            "품목·수량" to listOf(itemCard, quantityCard),
             "품목가격·총액" to listOf(itemAmountCard, amountCard),
             "알림시간" to listOf(timeCard),
             "결제처·계좌" to listOf(merchantCard, fromAccCard, toAccCard),
