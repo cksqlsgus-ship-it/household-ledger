@@ -79,6 +79,48 @@ object NotificationParser {
         val endIndex: Int
     )
 
+    private data class ParsedRangeToken(
+        val start: String,
+        val end: String,
+        val includeStart: Boolean,
+        val includeEnd: Boolean
+    )
+
+    private fun parseRangeToken(rawToken: String): ParsedRangeToken? {
+        var includeStart = true
+        var includeEnd = true
+        var body = rawToken.trim()
+
+        when {
+            body.startsWith("[EX]") -> {
+                includeStart = false
+                includeEnd = false
+                body = body.removePrefix("[EX]")
+            }
+            body.startsWith("[INC_S]") -> {
+                includeStart = true
+                includeEnd = false
+                body = body.removePrefix("[INC_S]")
+            }
+            body.startsWith("[INC_E]") -> {
+                includeStart = false
+                includeEnd = true
+                body = body.removePrefix("[INC_E]")
+            }
+            body.startsWith("[INC_B]") -> {
+                includeStart = true
+                includeEnd = true
+                body = body.removePrefix("[INC_B]")
+            }
+        }
+
+        val tildeIdx = body.indexOf('~')
+        if (tildeIdx < 0) return null
+        val startPart = body.substring(0, tildeIdx).trim()
+        val endPart = body.substring(tildeIdx + 1).trim()
+        return ParsedRangeToken(startPart, endPart, includeStart, includeEnd)
+    }
+
     private fun matchesAllTokens(lowerHaystack: String, rawTokens: String): Boolean {
         val tokens = splitTokens(rawTokens).map { it.lowercase(Locale.KOREA) }
         if (tokens.isEmpty()) return false
@@ -350,11 +392,15 @@ object NotificationParser {
         if (tokens.isEmpty()) return rawName.trim()
         var current = rawName
         for (tok in tokens) {
-            val tildeIdx = tok.indexOf('~')
-            if (tildeIdx >= 0) {
-                val startPart = tok.substring(0, tildeIdx).trim()
-                val endPart = tok.substring(tildeIdx + 1).trim()
-                current = removeRangeFromText(current, startPart, endPart)
+            val parsedRange = parseRangeToken(tok)
+            if (parsedRange != null) {
+                current = removeRangeFromText(
+                    current,
+                    parsedRange.start,
+                    parsedRange.end,
+                    parsedRange.includeStart,
+                    parsedRange.includeEnd
+                )
             } else {
                 current = current.replace(tok, "", ignoreCase = true)
             }
@@ -1125,7 +1171,7 @@ object NotificationParser {
             val allIncluded = includes.all { token -> lowerText.contains(token.lowercase(Locale.KOREA)) }
             if (!allIncluded) continue
 
-            val excludes = splitTokens(tpl.excludeWords)
+            val excludes = splitTokens(tpl.excludeWords).filterNot { it.contains("~") }
             val hasExcluded = excludes.any { token -> lowerText.contains(token.lowercase(Locale.KOREA)) }
             if (hasExcluded) continue
 
@@ -1134,37 +1180,56 @@ object NotificationParser {
         return null
     }
 
-    private fun removeRangeFromText(source: String, startToken: String, endToken: String): String {
+    private fun removeRangeFromText(
+        source: String,
+        startToken: String,
+        endToken: String,
+        includeStart: Boolean = true,
+        includeEnd: Boolean = true
+    ): String {
         val s = startToken.trim()
         val e = endToken.trim()
         if (s.isEmpty() && e.isEmpty()) return source
 
         if (s.isNotEmpty() && e.isNotEmpty()) {
             var current = source
+            var searchFrom = 0
             var guard = 0
-            while (guard < 50) {
+            while (guard < 50 && searchFrom < current.length) {
                 guard++
-                val sIdx = findMarkerIndex(current, s, 0)
+                val sIdx = findMarkerIndex(current, s, searchFrom)
                 if (sIdx < 0) break
                 val eIdx = findMarkerIndex(current, e, sIdx + s.length)
                 if (eIdx < 0) break
-                val cutEnd = (eIdx + e.length).coerceAtMost(current.length)
-                current = (current.substring(0, sIdx) + "\n" + current.substring(cutEnd))
-                    .replace(Regex("\\n\\s*\\n+"), "\n")
-                    .trim()
+
+                val cutStart = if (includeStart) sIdx else sIdx + s.length
+                val cutEnd = if (includeEnd) (eIdx + e.length).coerceAtMost(current.length) else eIdx
+
+                if (cutEnd > cutStart) {
+                    current = current.substring(0, cutStart) + "\n" + current.substring(cutEnd)
+                    searchFrom = if (includeEnd) {
+                        (cutStart + 1).coerceAtMost(current.length)
+                    } else {
+                        (cutStart + 1 + e.length).coerceAtMost(current.length)
+                    }
+                } else {
+                    searchFrom = (eIdx + e.length).coerceAtMost(current.length)
+                }
             }
-            return current
+            return current.replace(Regex("\\n\\s*\\n+"), "\n").trim()
         }
 
         if (s.isNotEmpty()) {
             val sIdx = findMarkerIndex(source, s, 0)
             if (sIdx < 0) return source
-            return source.substring(0, sIdx).trim()
+            val cutStart = if (includeStart) sIdx else sIdx + s.length
+            return source.substring(0, cutStart).trim()
         }
 
         val eIdx = findMarkerIndex(source, e, 0)
         if (eIdx < 0) return source
-        return source.substring((eIdx + e.length).coerceAtMost(source.length)).trim()
+        val cutEnd = if (includeEnd) (eIdx + e.length).coerceAtMost(source.length) else eIdx
+        return source.substring(cutEnd).trim()
     }
 
     private fun removeExcludedLines(text: String, excludeWordsRaw: String): String {
@@ -1175,11 +1240,15 @@ object NotificationParser {
         val lineWords = mutableListOf<String>()
 
         for (tok in tokens) {
-            val tildeIdx = tok.indexOf('~')
-            if (tildeIdx >= 0) {
-                val startPart = tok.substring(0, tildeIdx).trim()
-                val endPart = tok.substring(tildeIdx + 1).trim()
-                current = removeRangeFromText(current, startPart, endPart)
+            val parsedRange = parseRangeToken(tok)
+            if (parsedRange != null) {
+                current = removeRangeFromText(
+                    current,
+                    parsedRange.start,
+                    parsedRange.end,
+                    parsedRange.includeStart,
+                    parsedRange.includeEnd
+                )
             } else {
                 lineWords.add(tok.lowercase(Locale.KOREA))
             }
