@@ -343,6 +343,28 @@ object NotificationParser {
         return parseTimeFromSnippet(rawSnippet)
     }
 
+    private fun cleanItemName(rawName: String, ignoreWordsRaw: String): String {
+        val tokens = splitTokens(ignoreWordsRaw)
+        if (tokens.isEmpty()) return rawName.trim()
+        var current = rawName
+        for (tok in tokens) {
+            val tildeIdx = tok.indexOf('~')
+            if (tildeIdx >= 0) {
+                val startPart = tok.substring(0, tildeIdx).trim()
+                val endPart = tok.substring(tildeIdx + 1).trim()
+                current = removeRangeFromText(current, startPart, endPart)
+            } else {
+                current = current.replace(tok, "", ignoreCase = true)
+            }
+        }
+        return current
+            .replace(Regex("[ \\t]+"), " ")
+            .replace(Regex("\\s*,\\s*,+"), ", ")
+            .trim()
+            .trim(',', '-', '·', '/')
+            .trim()
+    }
+
     private fun eraseSpan(source: String, startIndex: Int, endIndex: Int): String {
         if (startIndex < 0 || endIndex <= startIndex || endIndex > source.length) return source
         val combined = source.substring(0, startIndex) + "\n" + source.substring(endIndex)
@@ -829,7 +851,7 @@ object NotificationParser {
         var itemAmtSum = 0L
 
         for (c in itemCandidates) {
-            val cleanName = c.name.trim()
+            val cleanName = cleanItemName(c.name, template.itemNameIgnoreWords)
             if (cleanName.isEmpty()) continue
             val q = c.qty.coerceAtLeast(1)
             val a = c.amount.coerceAtLeast(0L)
@@ -1107,14 +1129,20 @@ object NotificationParser {
         if (s.isEmpty() && e.isEmpty()) return source
 
         if (s.isNotEmpty() && e.isNotEmpty()) {
-            val sIdx = findMarkerIndex(source, s, 0)
-            if (sIdx < 0) return source
-            val eIdx = findMarkerIndex(source, e, sIdx + s.length)
-            if (eIdx < 0) return source
-            val cutEnd = (eIdx + e.length).coerceAtMost(source.length)
-            return (source.substring(0, sIdx) + "\n" + source.substring(cutEnd))
-                .replace(Regex("\\n\\s*\\n+"), "\n")
-                .trim()
+            var current = source
+            var guard = 0
+            while (guard < 50) {
+                guard++
+                val sIdx = findMarkerIndex(current, s, 0)
+                if (sIdx < 0) break
+                val eIdx = findMarkerIndex(current, e, sIdx + s.length)
+                if (eIdx < 0) break
+                val cutEnd = (eIdx + e.length).coerceAtMost(current.length)
+                current = (current.substring(0, sIdx) + "\n" + current.substring(cutEnd))
+                    .replace(Regex("\\n\\s*\\n+"), "\n")
+                    .trim()
+            }
+            return current
         }
 
         if (s.isNotEmpty()) {
