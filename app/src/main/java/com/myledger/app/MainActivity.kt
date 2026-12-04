@@ -3570,7 +3570,7 @@ class MainActivity : Activity() {
                 })
 
                 tCard.addView(TextView(this).apply {
-                    val endMarkDesc = if (tpl.multiItemBlockEnd.isNotBlank()) "끝기준:${tpl.multiItemBlockEnd}" else "자동분리"
+                    val endMarkDesc = if (tpl.multiItemBlockEnd.isNotBlank()) "끝기준:${tpl.multiItemBlockEnd}" else "끝까지 탐색"
                     val exItemDesc = if (tpl.excludeExtractedItems) "품목글자 지우기" else "원문유지"
                     val timeDesc = if (tpl.timeMode.uppercase(Locale.KOREA) != "AUTO") "시간:${tpl.timeMode}" else "시간:자동"
                     val koOrder = orderCodesToKorean(tpl.extractionOrder)
@@ -3920,6 +3920,7 @@ class MainActivity : Activity() {
     }
 
     private fun normalizeExtractionOrderCodes(rawOrder: String): List<String> {
+        if (rawOrder.isBlank()) return NotificationParser.DEFAULT_EXTRACTION_ORDER
         val reverseMap = mapOf(
             "ITEMS" to "ITEMS",
             "세부품목" to "ITEMS",
@@ -3953,18 +3954,12 @@ class MainActivity : Activity() {
             "입금계좌" to "TO_ACCOUNT",
             "입금" to "TO_ACCOUNT"
         )
-        val parsed = rawOrder.split(",", "\n", "|")
+        return rawOrder.split(",", "\n", "|")
             .mapNotNull { token ->
                 val clean = token.trim()
                 reverseMap[clean] ?: reverseMap[clean.uppercase(Locale.KOREA)]
             }
             .distinct()
-            .toMutableList()
-
-        for (step in NotificationParser.DEFAULT_EXTRACTION_ORDER) {
-            if (!parsed.contains(step)) parsed.add(step)
-        }
-        return parsed
     }
 
     private fun orderCodesToKorean(rawOrder: String): String {
@@ -4326,9 +4321,9 @@ class MainActivity : Activity() {
 
         val blockEndEdit = addTextEdit(
             orderCard,
-            "세부 품목 끝 기준 글자",
-            existing?.multiItemBlockEnd ?: "판매자",
-            "예: 판매자"
+            "세부 품목 끝 기준 글자 (비우면 본문 끝까지 탐색)",
+            existing?.multiItemBlockEnd ?: "",
+            "예: 결제 정보 (비워두면 전체 탐색)"
         )
 
         val excludeItemsBtnView = TextView(this).apply {
@@ -4364,7 +4359,7 @@ class MainActivity : Activity() {
         }
 
         orderCard.addView(TextView(this).apply {
-            text = "인식 순서 (1순위 ~ 9순위 선택 · 중복 선택 시 자동 자리 바꿈)"
+            text = "인식 순서 (1순위 ~ 9순위 자유 선택 · 안 쓸 칸은 '선택 안 함')"
             textSize = sp(11.5f)
             setTextColor(secColor)
             setTypeface(null, Typeface.BOLD)
@@ -4372,9 +4367,10 @@ class MainActivity : Activity() {
         })
 
         val orderOptionChoices = listOf(
+            ModeOption("NONE", "선택 안 함"),
             ModeOption("ITEMS", "세부품목"),
-            ModeOption("ITEM_QUANTITY", "세부품목수량"),
             ModeOption("ITEM_AMOUNT", "세부품목가격"),
+            ModeOption("ITEM_QUANTITY", "세부품목수량"),
             ModeOption("AMOUNT", "총금액"),
             ModeOption("QUANTITY", "총수량"),
             ModeOption("TIME", "알림시간"),
@@ -4388,9 +4384,8 @@ class MainActivity : Activity() {
         )
 
         val orderSpinners = mutableListOf<Spinner>()
-        var isSwappingOrder = false
 
-        orderOptionChoices.indices.forEach { slotIdx ->
+        (0 until 9).forEach { slotIdx ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -4408,7 +4403,7 @@ class MainActivity : Activity() {
                 layoutParams = LinearLayout.LayoutParams(dp(54), ViewGroup.LayoutParams.WRAP_CONTENT)
             })
 
-            val initCode = initialOrderCodes.getOrElse(slotIdx) { orderOptionChoices[slotIdx].code }
+            val initCode = initialOrderCodes.getOrElse(slotIdx) { "NONE" }
             val initChoiceIdx = orderOptionChoices.indexOfFirst { it.code == initCode }.coerceAtLeast(0)
             val spn = makeThemedSpinner(isDark, orderLabelsList, initChoiceIdx).apply {
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -4416,30 +4411,6 @@ class MainActivity : Activity() {
             orderSpinners.add(spn)
             row.addView(spn)
             orderCard.addView(row)
-        }
-
-        orderSpinners.forEachIndexed { slotIdx, spn ->
-            spn.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                    if (isSwappingOrder) return
-                    val duplicateIdx = orderSpinners.indexOfFirst { other ->
-                        other !== spn && other.selectedItemPosition == position
-                    }
-                    if (duplicateIdx >= 0) {
-                        val usedSet = orderSpinners.mapIndexedNotNull { i, s ->
-                            if (i == duplicateIdx) null else s.selectedItemPosition
-                        }.toSet()
-                        val missingChoiceIdx = orderOptionChoices.indices.firstOrNull { !usedSet.contains(it) }
-                        if (missingChoiceIdx != null) {
-                            isSwappingOrder = true
-                            orderSpinners[duplicateIdx].setSelection(missingChoiceIdx)
-                            isSwappingOrder = false
-                        }
-                    }
-                }
-
-                override fun onNothingSelected(parent: AdapterView<*>?) {}
-            }
         }
 
         box.addView(orderCard)
@@ -4708,6 +4679,7 @@ class MainActivity : Activity() {
         fun collectSelectedOrderCodes(): String {
             return orderSpinners
                 .map { spn -> orderOptionChoices.getOrElse(spn.selectedItemPosition) { orderOptionChoices.first() }.code }
+                .filter { it != "NONE" }
                 .distinct()
                 .joinToString(",")
         }
@@ -4730,7 +4702,7 @@ class MainActivity : Activity() {
                 actionType = actionCode,
                 category = selectedCat,
                 multiItemEnabled = true,
-                multiItemBlockEnd = blockEndEdit.text.toString().trim().ifEmpty { "판매자" },
+                multiItemBlockEnd = blockEndEdit.text.toString().trim(),
                 excludeExtractedItems = excludeItemsOn,
                 extractionOrder = mappedOrder,
                 merchantMode = getSelectedModeCode(merchantInputs),
