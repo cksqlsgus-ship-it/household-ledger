@@ -55,8 +55,8 @@ object NotificationParser {
 
     val DEFAULT_EXTRACTION_ORDER = listOf(
         "ITEMS",
-        "ITEM_QUANTITY",
         "ITEM_AMOUNT",
+        "ITEM_QUANTITY",
         "AMOUNT",
         "QUANTITY",
         "TIME",
@@ -67,12 +67,15 @@ object NotificationParser {
 
     private data class ItemCandidate(
         val name: String,
-        val startIndex: Int,
-        val endIndex: Int,
-        val rawFragment: String,
         var qty: Int,
         var amount: Long,
         val category: String
+    )
+
+    private data class MatchSpan(
+        val text: String,
+        val startIndex: Int,
+        val endIndex: Int
     )
 
     private fun matchesAllTokens(lowerHaystack: String, rawTokens: String): Boolean {
@@ -106,19 +109,11 @@ object NotificationParser {
             val isIgnoreAction = (rule.action == "ignore" || rule.action == "delete")
 
             if (isIgnoreAction) {
-                if (ignoreMatched) {
-                    return FilterDecision.IGNORE
-                }
-                if (includeMatched && ignoreTokens.isEmpty()) {
-                    return FilterDecision.IGNORE
-                }
+                if (ignoreMatched) return FilterDecision.IGNORE
+                if (includeMatched && ignoreTokens.isEmpty()) return FilterDecision.IGNORE
             } else {
-                if (includeMatched) {
-                    return FilterDecision.PASS
-                }
-                if (ignoreMatched) {
-                    return FilterDecision.IGNORE
-                }
+                if (includeMatched) return FilterDecision.PASS
+                if (ignoreMatched) return FilterDecision.IGNORE
             }
         }
 
@@ -348,218 +343,154 @@ object NotificationParser {
         return parseTimeFromSnippet(rawSnippet)
     }
 
-    private fun resolveItemQuantityInWindow(
-        template: ParserTemplate,
-        itemText: String,
-        windowSource: String,
-        fullSourceFallback: String,
-        fallbackQty: Int
-    ): Int {
-        val mode = template.itemQuantityMode.trim().uppercase(Locale.KOREA)
-        if (mode == "AUTO" || mode.isBlank()) {
-            return fallbackQty.coerceAtLeast(1)
-        }
-        val extracted = extractTextField(
-            source = windowSource,
-            mode = mode,
-            fixedOrSingle = template.itemQuantityValue,
-            startMarker = template.itemQuantityStart,
-            endMarker = template.itemQuantityEnd,
-            fallback = "",
-            fullSourceFallback = fullSourceFallback,
-            stripAmountsIfRange = false
-        ).trim()
-
-        val parsed = if (extracted.isNotEmpty()) {
-            extractIntegerValue(extracted)
-        } else {
-            extractQuantityFromText(itemText)
-        }
-        return if (parsed in 1..999) parsed else fallbackQty.coerceAtLeast(1)
+    private fun eraseSpan(source: String, startIndex: Int, endIndex: Int): String {
+        if (startIndex < 0 || endIndex <= startIndex || endIndex > source.length) return source
+        val combined = source.substring(0, startIndex) + "\n" + source.substring(endIndex)
+        return combined.lineSequence()
+            .map { it.replace(Regex("[ \\t]+"), " ").trim() }
+            .filter { it.isNotEmpty() }
+            .filterNot { it == ":" || it == "：" || it == "-" || it == "•" }
+            .joinToString("\n")
     }
 
-    private fun resolveItemPriceInWindow(
-        template: ParserTemplate,
-        windowSource: String,
-        fullSourceFallback: String,
-        fallbackAmount: Long
-    ): Long {
-        val mode = template.itemAmountMode.trim().uppercase(Locale.KOREA)
-        if (mode == "AUTO" || mode.isBlank()) {
-            return fallbackAmount
-        }
-        val extracted = extractAmountField(
-            source = windowSource,
-            mode = mode,
-            fixedOrMarker = template.itemAmountValue,
-            startMarker = template.itemAmountStart,
-            endMarker = template.itemAmountEnd,
-            fullSourceFallback = fullSourceFallback
-        )
-        return if (extracted > 0L) extracted else fallbackAmount
-    }
-
-    private fun extractRepeatedCustomItems(
+    private fun findFirstCustomSpan(
         source: String,
-        template: ParserTemplate,
-        defaultCategory: String
-    ): List<ItemCandidate> {
-        val mode = template.itemMode.trim().uppercase(Locale.KOREA)
-        val blockEnd = template.multiItemBlockEnd.trim()
-        val effectiveSource = if (blockEnd.isNotEmpty()) {
-            val endIdx = findMarkerIndex(source, blockEnd, 0)
-            if (endIdx > 0) source.substring(0, endIdx) else source
-        } else {
-            source
-        }
-
-        val results = mutableListOf<ItemCandidate>()
-        if (effectiveSource.isBlank()) return results
-
-        if (mode == "FIXED") {
-            val fixedName = template.itemValue.trim()
-            if (fixedName.isNotEmpty()) {
-                val qty = extractQuantityFromText(fixedName).coerceAtLeast(1)
-                val amt = extractFirstNumber(effectiveSource)
-                results.add(ItemCandidate(fixedName, 0, effectiveSource.length, fixedName, qty, amt, defaultCategory))
+        mode: String,
+        fixedOrSingle: String,
+        startMarker: String,
+        endMarker: String
+    ): MatchSpan? {
+        val cleanMode = mode.trim().uppercase(Locale.KOREA)
+        when (cleanMode) {
+            "FIXED" -> {
+                val v = fixedOrSingle.trim()
+                return if (v.isNotEmpty()) MatchSpan(v, -1, -1) else null
             }
-            return results
-        }
+            "AFTER" -> {
+                val anchor = startMarker.trim().ifEmpty { fixedOrSingle.trim() }
+                if (anchor.isEmpty()) return null
+                val sIdx = findMarkerIndex(source, anchor, 0)
+                if (sIdx < 0) return null
+                val contentStart = sIdx + anchor.length
+                val afterText = source.substring(contentStart)
+                val firstLine = afterText.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: return null
+                val localIdx = afterText.indexOf(firstLine)
+                val absStart = contentStart + localIdx
+                return MatchSpan(firstLine, absStart, absStart + firstLine.length)
+            }
+            "BEFORE" -> {
+                val anchor = endMarker.trim().ifEmpty { fixedOrSingle.trim() }
+                if (anchor.isEmpty()) return null
+                val eIdx = findMarkerIndex(source, anchor, 0)
+                if (eIdx <= 0) return null
+                val beforeText = source.substring(0, eIdx)
+                val lastLine = beforeText.lineSequence().map { it.trim() }.lastOrNull { it.isNotEmpty() } ?: return null
+                val absStart = beforeText.lastIndexOf(lastLine)
+                return MatchSpan(lastLine, absStart, absStart + lastLine.length)
+            }
+            "BETWEEN", "BETWEEN_INCLUDE_START", "BETWEEN_INCLUDE_END", "BETWEEN_INCLUSIVE" -> {
+                val s = startMarker.trim()
+                val e = endMarker.trim()
+                if (s.isEmpty() && e.isEmpty()) return null
 
-        if (mode == "BETWEEN" || mode == "BETWEEN_INCLUDE_START" || mode == "BETWEEN_INCLUDE_END" || mode == "BETWEEN_INCLUSIVE") {
-            val s = template.itemStart.trim()
-            val e = template.itemEnd.trim()
-            if (s.isEmpty() && e.isEmpty()) return results
+                val incStart = (cleanMode == "BETWEEN_INCLUDE_START")
+                val incEnd = (cleanMode == "BETWEEN_INCLUDE_END" || cleanMode == "BETWEEN_INCLUSIVE")
 
-            val incStart = (mode == "BETWEEN_INCLUDE_START")
-            val incEnd = (mode == "BETWEEN_INCLUDE_END" || mode == "BETWEEN_INCLUSIVE")
+                val sIdx = if (s.isNotEmpty()) findMarkerIndex(source, s, 0) else 0
+                if (s.isNotEmpty() && sIdx < 0) return null
 
-            var cursor = 0
-            var guard = 0
-            while (cursor < effectiveSource.length && guard < 200) {
-                guard++
-                val sIdx = if (s.isNotEmpty()) findMarkerIndex(effectiveSource, s, cursor) else cursor
-                if (sIdx < 0) break
-
-                val searchEndFrom = if (s.isNotEmpty()) sIdx + s.length else cursor
-                val eIdx = if (e.isNotEmpty()) findMarkerIndex(effectiveSource, e, searchEndFrom) else effectiveSource.length
-                if (eIdx < 0) break
+                val searchEndFrom = if (s.isNotEmpty()) sIdx + s.length else 0
+                val eIdx = if (e.isNotEmpty()) findMarkerIndex(source, e, searchEndFrom) else source.length
+                if (e.isNotEmpty() && eIdx < 0) return null
 
                 val contentStart = if (s.isNotEmpty()) {
                     if (incStart) sIdx else sIdx + s.length
                 } else {
-                    cursor
+                    0
                 }
                 val contentEnd = if (e.isNotEmpty()) {
-                    if (incEnd) (eIdx + e.length).coerceAtMost(effectiveSource.length) else eIdx
+                    if (incEnd) (eIdx + e.length).coerceAtMost(source.length) else eIdx
                 } else {
-                    effectiveSource.length
+                    source.length
                 }
 
-                if (contentEnd > contentStart) {
-                    val rawChunk = effectiveSource.substring(contentStart, contentEnd).trim()
-                    if (rawChunk.isNotEmpty()) {
-                        val qty = extractQuantityFromText(rawChunk).coerceAtLeast(1)
-                        val amt = extractFirstNumber(rawChunk)
-                        results.add(
-                            ItemCandidate(
-                                name = rawChunk,
-                                startIndex = contentStart,
-                                endIndex = contentEnd,
-                                rawFragment = rawChunk,
-                                qty = qty,
-                                amount = amt,
-                                category = defaultCategory
-                            )
-                        )
-                    }
-                }
-
-                val nextCursor = if (e.isNotEmpty()) {
-                    (eIdx + e.length).coerceAtLeast(contentStart + 1)
-                } else {
-                    contentEnd.coerceAtLeast(contentStart + 1)
-                }
-                if (nextCursor <= cursor) break
-                cursor = nextCursor
+                if (contentEnd <= contentStart) return null
+                val chunk = source.substring(contentStart, contentEnd).trim()
+                if (chunk.isEmpty()) return null
+                return MatchSpan(chunk, contentStart, contentEnd)
             }
-            return results
+            else -> return null
+        }
+    }
+
+    private fun extractFirstAmountSpanInText(source: String, fromIndex: Int = 0): Pair<Long, MatchSpan?> {
+        val sub = if (fromIndex > 0 && fromIndex < source.length) source.substring(fromIndex) else source
+        val base = if (fromIndex > 0 && fromIndex < source.length) fromIndex else 0
+
+        val currencyMatch = Regex("(?:₩|\\$|USD|JPY|EUR|GBP)?\\s*[0-9]{1,3}(?:,[0-9]{3})+(?:\\.[0-9]+)?\\s*(?:원|KRW|USD|JPY|EUR|GBP)?").find(sub)
+        if (currencyMatch != null) {
+            val v = extractNumbersList(currencyMatch.value).firstOrNull() ?: 0L
+            if (v > 0L) {
+                return v to MatchSpan(
+                    currencyMatch.value.trim(),
+                    base + currencyMatch.range.first,
+                    base + currencyMatch.range.last + 1
+                )
+            }
+        }
+        val plainMatch = Regex("[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+\\s*원").find(sub)
+        if (plainMatch != null) {
+            val v = extractNumbersList(plainMatch.value).firstOrNull() ?: 0L
+            if (v > 0L) {
+                return v to MatchSpan(
+                    plainMatch.value.trim(),
+                    base + plainMatch.range.first,
+                    base + plainMatch.range.last + 1
+                )
+            }
+        }
+        return 0L to null
+    }
+
+    private fun extractQuantitySpanFromSnippet(snippet: String, baseOffset: Int): Pair<Int, MatchSpan?> {
+        if (snippet.isBlank()) return 0 to null
+
+        var offset = 0
+        for (rawLine in snippet.split("\n")) {
+            val lineStart = offset
+            offset += rawLine.length + 1
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty()) continue
+
+            if (Regex("^[0-9]{1,3}$").matches(trimmed)) {
+                val v = trimmed.toIntOrNull() ?: 0
+                if (v in 1..999) {
+                    val localIdx = rawLine.indexOf(trimmed)
+                    val s = baseOffset + lineStart + localIdx
+                    return v to MatchSpan(trimmed, s, s + trimmed.length)
+                }
+            }
+
+            val unitMatch = Regex("^(?:수량\\s*[:：]?\\s*)?([0-9]{1,3})\\s*(?:개|건|ea|EA)$").find(trimmed)
+            if (unitMatch != null) {
+                val v = unitMatch.groups[1]?.value?.toIntOrNull() ?: 0
+                if (v in 1..999) {
+                    val localIdx = rawLine.indexOf(trimmed)
+                    val s = baseOffset + lineStart + localIdx
+                    return v to MatchSpan(trimmed, s, s + trimmed.length)
+                }
+            }
         }
 
-        if (mode == "AFTER") {
-            val anchor = template.itemStart.trim().ifEmpty { template.itemValue.trim() }
-            if (anchor.isEmpty()) return results
-
-            val positions = mutableListOf<Int>()
-            var pos = 0
-            while (pos < effectiveSource.length) {
-                val found = findMarkerIndex(effectiveSource, anchor, pos)
-                if (found < 0) break
-                positions.add(found)
-                pos = (found + anchor.length).coerceAtLeast(pos + 1)
+        val unitAny = Regex("(?:수량\\s*[:：]?\\s*)?([0-9]{1,3})\\s*(?:개|건|ea|EA)").find(snippet)
+        if (unitAny != null) {
+            val v = unitAny.groups[1]?.value?.toIntOrNull() ?: 0
+            if (v in 1..999) {
+                return v to MatchSpan(unitAny.value, baseOffset + unitAny.range.first, baseOffset + unitAny.range.last + 1)
             }
-
-            for (i in positions.indices) {
-                val startPos = positions[i] + anchor.length
-                val endPos = if (i + 1 < positions.size) positions[i + 1] else effectiveSource.length
-                if (endPos > startPos) {
-                    val segment = effectiveSource.substring(startPos, endPos).trim()
-                    val firstLine = segment.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
-                    if (firstLine.isNotEmpty()) {
-                        val qty = extractQuantityFromText(segment).coerceAtLeast(1)
-                        val amt = extractFirstNumber(segment)
-                        results.add(
-                            ItemCandidate(
-                                name = firstLine,
-                                startIndex = startPos,
-                                endIndex = endPos,
-                                rawFragment = firstLine,
-                                qty = qty,
-                                amount = amt,
-                                category = defaultCategory
-                            )
-                        )
-                    }
-                }
-            }
-            return results
         }
 
-        if (mode == "BEFORE") {
-            val anchor = template.itemEnd.trim().ifEmpty { template.itemValue.trim() }
-            if (anchor.isEmpty()) return results
-
-            var prevEnd = 0
-            var pos = 0
-            while (pos < effectiveSource.length) {
-                val found = findMarkerIndex(effectiveSource, anchor, pos)
-                if (found < 0) break
-                if (found > prevEnd) {
-                    val segment = effectiveSource.substring(prevEnd, found).trim()
-                    val lastLine = segment.lineSequence().map { it.trim() }.lastOrNull { it.isNotEmpty() }.orEmpty()
-                    if (lastLine.isNotEmpty()) {
-                        val qty = extractQuantityFromText(segment).coerceAtLeast(1)
-                        val amt = extractLastNumber(segment)
-                        results.add(
-                            ItemCandidate(
-                                name = lastLine,
-                                startIndex = prevEnd,
-                                endIndex = found,
-                                rawFragment = lastLine,
-                                qty = qty,
-                                amount = amt,
-                                category = defaultCategory
-                            )
-                        )
-                    }
-                }
-                prevEnd = (found + anchor.length).coerceAtLeast(prevEnd + 1)
-                pos = prevEnd
-            }
-            return results
-        }
-
-        return results
+        return 0 to null
     }
 
     private fun executeTemplatePipeline(
@@ -612,10 +543,7 @@ object NotificationParser {
         val classificationSource = workingText
 
         val itemCandidates = mutableListOf<ItemCandidate>()
-        val consumedItemFragments = mutableListOf<String>()
-        var itemsExtracted = false
-        var itemQtyApplied = false
-        var itemAmtApplied = false
+        var itemLoopExecuted = false
 
         var merchant = ""
         var fromAccount = ""
@@ -626,112 +554,174 @@ object NotificationParser {
         var customDateLabel = ""
         var timeStepExecuted = false
 
-        val orderedSteps = template.extractionOrder
+        val rawOrderTokens = template.extractionOrder
             .split(",", "\n", "|")
             .map { it.trim().uppercase(Locale.KOREA) }
-            .filter { it.isNotEmpty() }
+            .filter { it.isNotEmpty() && it != "NONE" }
             .distinct()
-            .let { custom ->
-                val merged = custom.toMutableList()
-                for (d in DEFAULT_EXTRACTION_ORDER) {
-                    if (!merged.contains(d)) merged.add(d)
-                }
-                merged
-            }
 
-        fun ensureItemsExtracted() {
-            if (itemsExtracted) return
-            itemsExtracted = true
-            val mUpper = template.itemMode.trim().uppercase(Locale.KOREA)
-            if (mUpper != "AUTO" && mUpper.isNotBlank()) {
-                val repeated = extractRepeatedCustomItems(workingText, template, resolvedCategory)
-                itemCandidates.addAll(repeated)
-                for (c in repeated) {
-                    if (c.rawFragment.isNotBlank()) consumedItemFragments.add(c.rawFragment)
-                }
-            } else {
-                val extracted = extractMultiItemsWithPositions(
+        val orderedSteps = if (rawOrderTokens.isNotEmpty()) {
+            rawOrderTokens
+        } else {
+            DEFAULT_EXTRACTION_ORDER
+        }
+
+        val itemPhaseSteps = orderedSteps.filter { it == "ITEMS" || it == "ITEM_AMOUNT" || it == "ITEM_QUANTITY" }
+            .ifEmpty { listOf("ITEMS", "ITEM_AMOUNT", "ITEM_QUANTITY") }
+
+        fun runSequentialItemExtraction() {
+            if (itemLoopExecuted) return
+            itemLoopExecuted = true
+
+            val blockEnd = template.multiItemBlockEnd.trim()
+            val itemMode = template.itemMode.trim().uppercase(Locale.KOREA)
+
+            if (itemMode == "AUTO" || itemMode.isBlank()) {
+                val autoExtracted = extractMultiItemsWithPositions(
                     source = workingText,
-                    blockEndMarker = template.multiItemBlockEnd.trim(),
+                    blockEndMarker = blockEnd,
                     defaultCategory = resolvedCategory
                 )
-                itemCandidates.addAll(extracted.candidates)
-                consumedItemFragments.addAll(extracted.consumedFragments)
+                itemCandidates.addAll(autoExtracted.candidates)
+                if (template.excludeExtractedItems && autoExtracted.consumedFragments.isNotEmpty()) {
+                    workingText = removeFragments(
+                        source = workingText,
+                        fragments = autoExtracted.consumedFragments,
+                        extractedAmounts = autoExtracted.candidates.map { it.amount }
+                    )
+                }
+                return
             }
-        }
 
-        fun applyItemQuantities() {
-            if (itemQtyApplied) return
-            ensureItemsExtracted()
-            itemQtyApplied = true
-            if (itemCandidates.isEmpty()) return
+            if (itemMode == "FIXED") {
+                val fixedName = template.itemValue.trim()
+                if (fixedName.isNotEmpty()) {
+                    val amt = extractAmountField(
+                        source = workingText,
+                        mode = template.itemAmountMode.ifBlank { "FIRST" },
+                        fixedOrMarker = template.itemAmountValue,
+                        startMarker = template.itemAmountStart,
+                        endMarker = template.itemAmountEnd,
+                        fullSourceFallback = classificationSource
+                    )
+                    val qty = extractQuantityFromText(template.itemQuantityValue.ifBlank { fixedName })
+                    itemCandidates.add(ItemCandidate(fixedName, qty, amt, resolvedCategory))
+                }
+                return
+            }
 
-            val qMode = template.itemQuantityMode.trim().uppercase(Locale.KOREA)
-            if (qMode == "AUTO" || qMode.isBlank()) return
-
-            for (i in itemCandidates.indices) {
-                val cand = itemCandidates[i]
-                val winStart = if (i == 0) 0 else cand.startIndex
-                val winEnd = if (i + 1 < itemCandidates.size) itemCandidates[i + 1].startIndex else workingText.length
-                val windowText = if (winEnd > winStart && winStart >= 0 && winEnd <= workingText.length) {
-                    workingText.substring(winStart, winEnd)
+            var guard = 0
+            while (guard < 50 && workingText.isNotBlank()) {
+                guard++
+                val searchScope = if (blockEnd.isNotEmpty()) {
+                    val endIdx = findMarkerIndex(workingText, blockEnd, 0)
+                    if (endIdx > 0) workingText.substring(0, endIdx) else workingText
                 } else {
                     workingText
                 }
-                cand.qty = resolveItemQuantityInWindow(
-                    template = template,
-                    itemText = cand.name,
-                    windowSource = windowText,
-                    fullSourceFallback = classificationSource,
-                    fallbackQty = cand.qty
-                )
-            }
-        }
 
-        fun applyItemAmounts() {
-            if (itemAmtApplied) return
-            ensureItemsExtracted()
-            itemAmtApplied = true
-            if (itemCandidates.isEmpty()) return
+                val itemSpan = findFirstCustomSpan(
+                    source = searchScope,
+                    mode = itemMode,
+                    fixedOrSingle = template.itemValue,
+                    startMarker = template.itemStart,
+                    endMarker = template.itemEnd
+                ) ?: break
 
-            val aMode = template.itemAmountMode.trim().uppercase(Locale.KOREA)
-            if (aMode == "AUTO" || aMode.isBlank()) return
+                val candName = itemSpan.text.trim()
+                if (candName.isEmpty()) break
 
-            for (i in itemCandidates.indices) {
-                val cand = itemCandidates[i]
-                val winStart = cand.startIndex.coerceAtLeast(0)
-                val winEnd = if (i + 1 < itemCandidates.size) itemCandidates[i + 1].startIndex else workingText.length
-                val windowText = if (winEnd > winStart && winEnd <= workingText.length) {
-                    workingText.substring(winStart, winEnd)
-                } else {
-                    workingText
+                var candAmount = 0L
+                var candQty = 1
+
+                if (template.excludeExtractedItems && itemSpan.startIndex >= 0 && itemSpan.endIndex > itemSpan.startIndex) {
+                    workingText = eraseSpan(workingText, itemSpan.startIndex, itemSpan.endIndex)
                 }
-                cand.amount = resolveItemPriceInWindow(
-                    template = template,
-                    windowSource = windowText,
-                    fullSourceFallback = classificationSource,
-                    fallbackAmount = cand.amount
-                )
+
+                for (subStep in itemPhaseSteps) {
+                    when (subStep) {
+                        "ITEM_AMOUNT" -> {
+                            val aMode = template.itemAmountMode.trim().uppercase(Locale.KOREA)
+                            if (aMode == "AUTO" || aMode.isBlank() || aMode == "FIRST") {
+                                val (amtVal, span) = extractFirstAmountSpanInText(workingText, 0)
+                                if (amtVal > 0L) {
+                                    candAmount = amtVal
+                                    if (template.excludeExtractedItems && span != null && span.startIndex >= 0) {
+                                        workingText = eraseSpan(workingText, span.startIndex, span.endIndex)
+                                    }
+                                }
+                            } else if (aMode == "FIXED") {
+                                candAmount = parseDigitsToLong(template.itemAmountValue)
+                            } else {
+                                val amtRegion = findFirstCustomSpan(
+                                    source = workingText,
+                                    mode = aMode,
+                                    fixedOrSingle = template.itemAmountValue,
+                                    startMarker = template.itemAmountStart,
+                                    endMarker = template.itemAmountEnd
+                                )
+                                if (amtRegion != null) {
+                                    val (amtVal, localSpan) = extractFirstAmountSpanInText(amtRegion.text, 0)
+                                    if (amtVal > 0L) {
+                                        candAmount = amtVal
+                                        if (template.excludeExtractedItems && localSpan != null && amtRegion.startIndex >= 0) {
+                                            val absS = amtRegion.startIndex + localSpan.startIndex
+                                            val absE = amtRegion.startIndex + localSpan.endIndex
+                                            workingText = eraseSpan(workingText, absS, absE)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        "ITEM_QUANTITY" -> {
+                            val qMode = template.itemQuantityMode.trim().uppercase(Locale.KOREA)
+                            if (qMode == "AUTO" || qMode.isBlank()) {
+                                val (qVal, span) = extractQuantitySpanFromSnippet(workingText, 0)
+                                if (qVal in 1..999) {
+                                    candQty = qVal
+                                    if (template.excludeExtractedItems && span != null && span.startIndex >= 0) {
+                                        workingText = eraseSpan(workingText, span.startIndex, span.endIndex)
+                                    }
+                                }
+                            } else if (qMode == "FIXED") {
+                                val v = extractIntegerValue(template.itemQuantityValue)
+                                if (v in 1..999) candQty = v
+                            } else {
+                                val qRegion = findFirstCustomSpan(
+                                    source = workingText,
+                                    mode = qMode,
+                                    fixedOrSingle = template.itemQuantityValue,
+                                    startMarker = template.itemQuantityStart,
+                                    endMarker = template.itemQuantityEnd
+                                )
+                                if (qRegion != null) {
+                                    val (qVal, span) = extractQuantitySpanFromSnippet(qRegion.text, qRegion.startIndex.coerceAtLeast(0))
+                                    if (qVal in 1..999) {
+                                        candQty = qVal
+                                        if (template.excludeExtractedItems && span != null && span.startIndex >= 0) {
+                                            workingText = eraseSpan(workingText, span.startIndex, span.endIndex)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                itemCandidates.add(ItemCandidate(candName, candQty.coerceAtLeast(1), candAmount.coerceAtLeast(0L), resolvedCategory))
+
+                if (!template.excludeExtractedItems) {
+                    break
+                }
             }
         }
 
         for (step in orderedSteps) {
             when (step) {
-                "ITEMS" -> {
-                    ensureItemsExtracted()
-                }
-                "ITEM_QUANTITY" -> {
-                    applyItemQuantities()
-                }
-                "ITEM_AMOUNT" -> {
-                    applyItemAmounts()
+                "ITEMS", "ITEM_AMOUNT", "ITEM_QUANTITY" -> {
+                    runSequentialItemExtraction()
                 }
                 "AMOUNT" -> {
-                    if (template.excludeExtractedItems && itemsExtracted && consumedItemFragments.isNotEmpty()) {
-                        val amts = if (itemAmtApplied) itemCandidates.map { it.amount } else emptyList()
-                        workingText = removeFragments(workingText, consumedItemFragments, amts)
-                        consumedItemFragments.clear()
-                    }
                     amount = extractAmountField(
                         source = workingText,
                         mode = template.amountMode,
@@ -820,19 +810,6 @@ object NotificationParser {
                     )
                 }
             }
-        }
-
-        ensureItemsExtracted()
-        applyItemQuantities()
-        applyItemAmounts()
-
-        if (template.excludeExtractedItems && consumedItemFragments.isNotEmpty()) {
-            workingText = removeFragments(
-                source = workingText,
-                fragments = consumedItemFragments,
-                extractedAmounts = itemCandidates.map { it.amount }
-            )
-            consumedItemFragments.clear()
         }
 
         if (!timeStepExecuted) {
@@ -968,16 +945,9 @@ object NotificationParser {
         )
 
         var candidateName = ""
-        var candidateStart = 0
         var candidateQty = 1
 
-        var offset = 0
-        val rawLines = source.split("\n")
-        for (rawLine in rawLines) {
-            val lineStart = offset
-            val lineEnd = offset + rawLine.length
-            offset = lineEnd + 1
-
+        for (rawLine in source.split("\n")) {
             val line = rawLine.trim()
             if (line.isEmpty()) continue
 
@@ -1004,17 +974,7 @@ object NotificationParser {
             if (hasMoney) {
                 val amt = extractFirstNumber(line)
                 if (amt > 0L && candidateName.isNotEmpty()) {
-                    candidates.add(
-                        ItemCandidate(
-                            name = candidateName,
-                            startIndex = candidateStart,
-                            endIndex = lineEnd,
-                            rawFragment = candidateName,
-                            qty = candidateQty.coerceAtLeast(1),
-                            amount = amt,
-                            category = defaultCategory
-                        )
-                    )
+                    candidates.add(ItemCandidate(candidateName, candidateQty.coerceAtLeast(1), amt, defaultCategory))
                     fragments.add(candidateName)
                     fragments.add(line)
                     candidateName = ""
@@ -1032,7 +992,6 @@ object NotificationParser {
                 }
             } else if (!isPureNumber) {
                 candidateName = line
-                candidateStart = lineStart
                 candidateQty = extractQuantityFromText(line)
             }
         }
