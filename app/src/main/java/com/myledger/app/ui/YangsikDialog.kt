@@ -39,8 +39,22 @@ object YangsikDialog {
     )
 
     private data class ExcludeRangeDraft(
+        var mode: String,
         var start: String,
         var end: String
+    )
+
+    private data class RangeRowInputs(
+        val modeSpinner: Spinner,
+        val startEdit: EditText,
+        val endEdit: EditText
+    )
+
+    private val excludeRangeModeOptions = listOf(
+        ModeOption("INC_B", "~사이 (둘 다 포함해서 지우기)"),
+        ModeOption("EX", "~사이 (사이 글자만 지우기)"),
+        ModeOption("INC_S", "~사이 (첫 글자 포함해서 지우기)"),
+        ModeOption("INC_E", "~사이 (끝 문자 포함해서 지우기)")
     )
 
     private fun Context.dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -185,7 +199,13 @@ object YangsikDialog {
             val s = r.start.trim()
             val e = r.end.trim()
             if (s.isNotEmpty() || e.isNotEmpty()) {
-                parts.add("$s~$e")
+                val prefix = when (r.mode) {
+                    "EX" -> "[EX]"
+                    "INC_S" -> "[INC_S]"
+                    "INC_E" -> "[INC_E]"
+                    else -> ""
+                }
+                parts.add("$prefix$s~$e")
             }
         }
         return parts.joinToString(", ")
@@ -194,17 +214,37 @@ object YangsikDialog {
     private fun extractRangesFromExcludeWords(rawExclude: String): MutableList<ExcludeRangeDraft> {
         val result = mutableListOf<ExcludeRangeDraft>()
         for (tok in rawExclude.split(",", "\n", "|").map { it.trim() }.filter { it.isNotEmpty() }) {
-            val idx = tok.indexOf('~')
+            var mode = "INC_B"
+            var body = tok
+            when {
+                body.startsWith("[EX]") -> {
+                    mode = "EX"
+                    body = body.removePrefix("[EX]")
+                }
+                body.startsWith("[INC_S]") -> {
+                    mode = "INC_S"
+                    body = body.removePrefix("[INC_S]")
+                }
+                body.startsWith("[INC_E]") -> {
+                    mode = "INC_E"
+                    body = body.removePrefix("[INC_E]")
+                }
+                body.startsWith("[INC_B]") -> {
+                    mode = "INC_B"
+                    body = body.removePrefix("[INC_B]")
+                }
+            }
+            val idx = body.indexOf('~')
             if (idx >= 0) {
-                val s = tok.substring(0, idx).trim()
-                val e = tok.substring(idx + 1).trim()
+                val s = body.substring(0, idx).trim()
+                val e = body.substring(idx + 1).trim()
                 if (s.isNotEmpty() || e.isNotEmpty()) {
-                    result.add(ExcludeRangeDraft(s, e))
+                    result.add(ExcludeRangeDraft(mode, s, e))
                 }
             }
         }
         if (result.isEmpty()) {
-            result.add(ExcludeRangeDraft("", ""))
+            result.add(ExcludeRangeDraft("INC_B", "", ""))
         }
         return result
     }
@@ -393,20 +433,22 @@ object YangsikDialog {
             val rowsHost = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
             }
-            val inputPairs = mutableListOf<Pair<EditText, EditText>>()
+            val inputRows = mutableListOf<RangeRowInputs>()
 
             fun syncDrafts() {
                 for (i in ranges.indices) {
-                    if (i < inputPairs.size) {
-                        ranges[i].start = inputPairs[i].first.text.toString()
-                        ranges[i].end = inputPairs[i].second.text.toString()
+                    if (i < inputRows.size) {
+                        val pos = inputRows[i].modeSpinner.selectedItemPosition
+                        ranges[i].mode = excludeRangeModeOptions.getOrElse(pos) { excludeRangeModeOptions.first() }.code
+                        ranges[i].start = inputRows[i].startEdit.text.toString()
+                        ranges[i].end = inputRows[i].endEdit.text.toString()
                     }
                 }
             }
 
             fun rebuild() {
                 rowsHost.removeAllViews()
-                inputPairs.clear()
+                inputRows.clear()
 
                 ranges.forEachIndexed { idx, draft ->
                     val rCard = LinearLayout(activity).apply {
@@ -450,6 +492,20 @@ object YangsikDialog {
                     }
                     rCard.addView(topBar)
 
+                    val modeIdx = findModeIndex(excludeRangeModeOptions, draft.mode)
+                    val modeSpinner = makeThemedSpinner(
+                        activity,
+                        isDark,
+                        excludeRangeModeOptions.map { it.koreanLabel },
+                        modeIdx
+                    ).apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = activity.dp(6) }
+                    }
+                    rCard.addView(modeSpinner)
+
                     val rangeRow = LinearLayout(activity).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
@@ -477,13 +533,13 @@ object YangsikDialog {
                     rCard.addView(rangeRow)
 
                     rowsHost.addView(rCard)
-                    inputPairs.add(exStartEdit to exEndEdit)
+                    inputRows.add(RangeRowInputs(modeSpinner, exStartEdit, exEndEdit))
                 }
             }
 
             headerRow.addView(makePillButton(activity, isDark, "+ 제외 범위 추가", isActive = true) {
                 syncDrafts()
-                ranges.add(ExcludeRangeDraft("", ""))
+                ranges.add(ExcludeRangeDraft("INC_B", "", ""))
                 rebuild()
             })
 
