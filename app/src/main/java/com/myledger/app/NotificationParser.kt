@@ -34,6 +34,7 @@ data class ParsedEntry(
 
 data class TemplatePreviewResult(
     val cleanedText: String,
+    val itemExcludedText: String = "",
     val remainingTextAfterItems: String,
     val parsed: ParsedEntry
 )
@@ -204,6 +205,7 @@ object NotificationParser {
         if (rawCombined.isEmpty()) {
             return TemplatePreviewResult(
                 cleanedText = "",
+                itemExcludedText = "",
                 remainingTextAfterItems = "",
                 parsed = ParsedEntry(
                     shouldSave = false,
@@ -546,6 +548,7 @@ object NotificationParser {
         if (template.actionType == "delete") {
             return TemplatePreviewResult(
                 cleanedText = cleanedText,
+                itemExcludedText = cleanedText,
                 remainingTextAfterItems = cleanedText,
                 parsed = ParsedEntry(
                     shouldSave = false,
@@ -894,6 +897,7 @@ object NotificationParser {
 
         return TemplatePreviewResult(
             cleanedText = cleanedText,
+            itemExcludedText = classificationSource,
             remainingTextAfterItems = workingText,
             parsed = ParsedEntry(
                 shouldSave = canSave,
