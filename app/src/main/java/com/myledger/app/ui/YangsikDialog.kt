@@ -869,7 +869,7 @@ object YangsikDialog {
         )
 
         val previewCard = makeSectionCard()
-        addSectionTitle(previewCard, "예시 본문 테스트 (원문 vs 추출 결과)")
+        addSectionTitle(previewCard, "예시 본문 테스트 (단계별 미리보기)")
 
         val sampleEdit = addTextEdit(
             previewCard,
@@ -879,47 +879,48 @@ object YangsikDialog {
             multiLine = true
         )
 
-        val rawResultBox = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            background = activity.roundBg(previewBoxBg, 10)
-            setPadding(activity.dp(10), activity.dp(8), activity.dp(10), activity.dp(8))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = activity.dp(8) }
+        fun makePreviewBox(title: String, titleColor: Int): Pair<LinearLayout, TextView> {
+            val boxView = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                background = activity.roundBg(previewBoxBg, 10)
+                setPadding(activity.dp(10), activity.dp(8), activity.dp(10), activity.dp(8))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = activity.dp(8) }
+            }
+            boxView.addView(TextView(activity).apply {
+                text = title
+                textSize = activity.sp(11.5f)
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(titleColor)
+            })
+            val outView = TextView(activity).apply {
+                text = "예시 본문을 입력하고 버튼을 누르면 표시됩니다."
+                textSize = activity.sp(12f)
+                setTextColor(labelColor)
+                setPadding(0, activity.dp(4), 0, 0)
+            }
+            boxView.addView(outView)
+            return boxView to outView
         }
-        rawResultBox.addView(TextView(activity).apply {
-            text = "원문 (분류 제외/품목 반영 후 남은 본문)"
-            textSize = activity.sp(11.5f)
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#6495ED"))
-        })
-        val rawOutputView = TextView(activity).apply {
-            text = "예시 본문을 입력하고 버튼을 누르면 표시됩니다."
-            textSize = activity.sp(12f)
-            setTextColor(labelColor)
-            setPadding(0, activity.dp(4), 0, 0)
-        }
-        rawResultBox.addView(rawOutputView)
 
-        val parsedResultBox = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            background = activity.roundBg(previewBoxBg, 10)
-            setPadding(activity.dp(10), activity.dp(8), activity.dp(10), activity.dp(8))
-        }
-        parsedResultBox.addView(TextView(activity).apply {
-            text = "결과 (추출된 결제 정보 및 개별 세부 품목)"
-            textSize = activity.sp(11.5f)
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#34D399"))
-        })
-        val parsedOutputView = TextView(activity).apply {
-            text = "예시 본문을 입력하고 버튼을 누르면 표시됩니다."
-            textSize = activity.sp(12f)
-            setTextColor(labelColor)
-            setPadding(0, activity.dp(4), 0, 0)
-        }
-        parsedResultBox.addView(parsedOutputView)
+        val (cleanedResultBox, cleanedOutputView) = makePreviewBox(
+            "1. 원본 제외 후 본문",
+            Color.parseColor("#A78BFA")
+        )
+        val (itemExcludedResultBox, itemExcludedOutputView) = makePreviewBox(
+            "2. 분류 전용 제외 후 본문 (품목 추출 직전)",
+            Color.parseColor("#F59E0B")
+        )
+        val (rawResultBox, rawOutputView) = makePreviewBox(
+            "3. 품목·가격·수량 추출 후 남은 본문",
+            Color.parseColor("#6495ED")
+        )
+        val (parsedResultBox, parsedOutputView) = makePreviewBox(
+            "4. 결과 (추출된 결제 정보 및 개별 세부 품목)",
+            Color.parseColor("#34D399")
+        )
 
         fun collectSelectedOrderCodes(): String {
             return orderSpinners
@@ -1005,6 +1006,18 @@ object YangsikDialog {
             val preview = NotificationParser.previewTemplate(activity, draft, sample)
             val p = preview.parsed
 
+            cleanedOutputView.text = if (preview.cleanedText.isBlank()) {
+                "(남은 본문 없음)"
+            } else {
+                preview.cleanedText
+            }
+
+            itemExcludedOutputView.text = if (preview.itemExcludedText.isBlank()) {
+                "(남은 본문 없음)"
+            } else {
+                preview.itemExcludedText
+            }
+
             rawOutputView.text = if (preview.remainingTextAfterItems.isBlank()) {
                 "(남은 본문 없음)"
             } else {
@@ -1045,6 +1058,8 @@ object YangsikDialog {
         }
 
         previewCard.addView(runPreviewBtn)
+        previewCard.addView(cleanedResultBox)
+        previewCard.addView(itemExcludedResultBox)
         previewCard.addView(rawResultBox)
         previewCard.addView(parsedResultBox)
         box.addView(previewCard)
