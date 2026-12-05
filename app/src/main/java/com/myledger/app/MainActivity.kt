@@ -85,6 +85,8 @@ class MainActivity : Activity() {
 
     private var isUnmatchedExpanded = false
     private var isIgnoredExpanded = false
+    private var unmatchedPage = 0
+    private var ignoredPage = 0
 
     private var lastAllScrollY = 0
     private var lastAnalysisRightScrollY = 0
@@ -1027,6 +1029,43 @@ class MainActivity : Activity() {
                 topMargin = dp(12)
                 bottomMargin = dp(12)
             }
+        }
+    }
+
+    private fun makePaginationBar(
+        isDark: Boolean,
+        currentPage: Int,
+        totalPages: Int,
+        onPrev: () -> Unit,
+        onNext: () -> Unit
+    ): LinearLayout {
+        val textPrimary = if (isDark) Color.parseColor("#F5F5F7") else Color.parseColor("#111827")
+        val textSecondary = if (isDark) Color.parseColor("#98989D") else Color.parseColor("#6B7280")
+
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(4), 0, dp(4))
+
+            addView(makePillButton(isDark, "◀ 이전", isActive = currentPage > 0) {
+                if (currentPage > 0) onPrev()
+            }.apply {
+                alpha = if (currentPage > 0) 1f else 0.4f
+            })
+
+            addView(TextView(this@MainActivity).apply {
+                text = "${currentPage + 1} / $totalPages 페이지"
+                textSize = sp(12f)
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(if (totalPages > 1) textPrimary else textSecondary)
+                setPadding(dp(14), 0, dp(14), 0)
+            })
+
+            addView(makePillButton(isDark, "다음 ▶", isActive = currentPage < totalPages - 1) {
+                if (currentPage < totalPages - 1) onNext()
+            }.apply {
+                alpha = if (currentPage < totalPages - 1) 1f else 0.4f
+            })
         }
     }
 
@@ -2762,7 +2801,7 @@ class MainActivity : Activity() {
         })
         unmatchedTitleCol.addView(TextView(this).apply {
             text = if (isUnmatchedExpanded) {
-                "눌러서 접기 · 제목과 내용 전체 표시됨 (눌러서 기록/무시 처리)"
+                "눌러서 접기 · 10건씩 페이지로 보기 (눌러서 기록/무시 처리)"
             } else {
                 "눌러서 펼치기 · 통과·무시 조건이 맞지 않았던 알림"
             }
@@ -2775,6 +2814,7 @@ class MainActivity : Activity() {
         if (unmatchedAlerts.isNotEmpty() && isUnmatchedExpanded) {
             unmatchedHeader.addView(makePillButton(isDark, "전체 비우기") {
                 LedgerStorage.clearUnmatchedAlerts(this)
+                unmatchedPage = 0
                 refreshUI()
             })
         }
@@ -2793,7 +2833,12 @@ class MainActivity : Activity() {
                     setPadding(dp(4), dp(4), dp(4), dp(4))
                 })
             } else {
-                for (alert in unmatchedAlerts) {
+                val pageSize = 10
+                val totalPages = ((unmatchedAlerts.size + pageSize - 1) / pageSize).coerceAtLeast(1)
+                unmatchedPage = unmatchedPage.coerceIn(0, totalPages - 1)
+                val pageAlerts = unmatchedAlerts.drop(unmatchedPage * pageSize).take(pageSize)
+
+                for (alert in pageAlerts) {
                     val uCard = LinearLayout(this).apply {
                         orientation = LinearLayout.VERTICAL
                         background = roundBg(bgPill, 12)
@@ -2835,6 +2880,24 @@ class MainActivity : Activity() {
                     }
                     unmatchedBox.addView(uCard)
                 }
+
+                if (totalPages > 1) {
+                    unmatchedBox.addView(
+                        makePaginationBar(
+                            isDark = isDark,
+                            currentPage = unmatchedPage,
+                            totalPages = totalPages,
+                            onPrev = {
+                                unmatchedPage -= 1
+                                refreshUI()
+                            },
+                            onNext = {
+                                unmatchedPage += 1
+                                refreshUI()
+                            }
+                        )
+                    )
+                }
             }
             groupCard.addView(unmatchedBox)
         }
@@ -2865,7 +2928,7 @@ class MainActivity : Activity() {
         })
         ignoredTitleCol.addView(TextView(this).apply {
             text = if (isIgnoredExpanded) {
-                "눌러서 접기 · 제목과 내용 전체 표시됨 (눌러서 기록/삭제)"
+                "눌러서 접기 · 10건씩 페이지로 보기 (눌러서 기록/삭제)"
             } else {
                 "눌러서 펼치기 · 무시 규칙으로 걸러진 알림 확인"
             }
@@ -2878,6 +2941,7 @@ class MainActivity : Activity() {
         if (ignoredAlerts.isNotEmpty() && isIgnoredExpanded) {
             ignoredHeader.addView(makePillButton(isDark, "전체 비우기") {
                 LedgerStorage.clearIgnoredAlerts(this)
+                ignoredPage = 0
                 refreshUI()
             })
         }
@@ -2896,7 +2960,12 @@ class MainActivity : Activity() {
                     setPadding(dp(4), dp(4), dp(4), dp(4))
                 })
             } else {
-                for (ign in ignoredAlerts) {
+                val pageSize = 10
+                val totalPages = ((ignoredAlerts.size + pageSize - 1) / pageSize).coerceAtLeast(1)
+                ignoredPage = ignoredPage.coerceIn(0, totalPages - 1)
+                val pageIgnored = ignoredAlerts.drop(ignoredPage * pageSize).take(pageSize)
+
+                for (ign in pageIgnored) {
                     val iCard = LinearLayout(this).apply {
                         orientation = LinearLayout.VERTICAL
                         background = roundBg(bgPill, 12)
@@ -2937,6 +3006,24 @@ class MainActivity : Activity() {
                         })
                     }
                     ignoredBox.addView(iCard)
+                }
+
+                if (totalPages > 1) {
+                    ignoredBox.addView(
+                        makePaginationBar(
+                            isDark = isDark,
+                            currentPage = ignoredPage,
+                            totalPages = totalPages,
+                            onPrev = {
+                                ignoredPage -= 1
+                                refreshUI()
+                            },
+                            onNext = {
+                                ignoredPage += 1
+                                refreshUI()
+                            }
+                        )
+                    )
                 }
             }
             groupCard.addView(ignoredBox)
