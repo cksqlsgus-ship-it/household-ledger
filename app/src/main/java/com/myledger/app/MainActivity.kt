@@ -650,6 +650,7 @@ class MainActivity : Activity() {
             } else {
                 currentDate
             }
+val newRaw = parsed.cleanRawText.ifBlank { rawText }
 
             val changed = (parsed.type != currentType) ||
                 (parsed.category != currentCat) ||
@@ -660,8 +661,9 @@ class MainActivity : Activity() {
                 (newQty != currentQty) ||
                 (newAmt != currentAmt) ||
                 (newItemsJson != currentItemsJson) ||
-                (newTs != currentTs) ||
-                (newDate != currentDate)
+                (newDate != currentDate) ||
+                (newRaw != rawText)
+
 
             if (changed) {
                 LedgerStorage.updateRecord(
@@ -675,7 +677,7 @@ class MainActivity : Activity() {
                     item = newItem,
                     quantity = newQty,
                     amount = newAmt,
-                    raw = rawText,
+                    raw = newRaw,
                     imagePath = currentImg,
                     dateStr = newDate,
                     timestamp = newTs,
