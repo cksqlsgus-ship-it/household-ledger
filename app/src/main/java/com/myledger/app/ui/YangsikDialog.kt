@@ -773,7 +773,8 @@ object YangsikDialog {
             ModeOption("BEFORE", "~앞 (~이전)"),
             ModeOption("BETWEEN", "~사이 (두 문자 사이)"),
             ModeOption("BETWEEN_INCLUDE_START", "~사이 (첫 글자 포함)"),
-            ModeOption("BETWEEN_INCLUDE_END", "~사이 (끝 문자 포함)")
+            ModeOption("BETWEEN_INCLUDE_END", "~사이 (끝 문자 포함)"),
+            ModeOption("BETWEEN_INCLUDE_BOTH", "~사이 (둘 다 포함)")
         )
 
         val amountOptions = listOf(
@@ -784,7 +785,8 @@ object YangsikDialog {
             ModeOption("BEFORE", "~앞 금액"),
             ModeOption("BETWEEN", "~사이 금액"),
             ModeOption("BETWEEN_INCLUDE_START", "~사이 금액 (첫 글자 포함)"),
-            ModeOption("BETWEEN_INCLUDE_END", "~사이 금액 (끝 문자 포함)")
+            ModeOption("BETWEEN_INCLUDE_END", "~사이 금액 (끝 문자 포함)"),
+            ModeOption("BETWEEN_INCLUDE_BOTH", "~사이 금액 (둘 다 포함)")
         )
 
         val itemAmountOptions = listOf(
@@ -796,7 +798,8 @@ object YangsikDialog {
             ModeOption("BEFORE", "~앞 금액"),
             ModeOption("BETWEEN", "~사이 금액"),
             ModeOption("BETWEEN_INCLUDE_START", "~사이 금액 (첫 글자 포함)"),
-            ModeOption("BETWEEN_INCLUDE_END", "~사이 금액 (끝 문자 포함)")
+            ModeOption("BETWEEN_INCLUDE_END", "~사이 금액 (끝 문자 포함)"),
+            ModeOption("BETWEEN_INCLUDE_BOTH", "~사이 금액 (둘 다 포함)")
         )
 
         val timeOptions = listOf(
@@ -806,7 +809,8 @@ object YangsikDialog {
             ModeOption("BEFORE", "~앞 시간"),
             ModeOption("BETWEEN", "~사이 시간"),
             ModeOption("BETWEEN_INCLUDE_START", "~사이 시간 (첫 글자 포함)"),
-            ModeOption("BETWEEN_INCLUDE_END", "~사이 시간 (끝 문자 포함)")
+            ModeOption("BETWEEN_INCLUDE_END", "~사이 시간 (끝 문자 포함)"),
+            ModeOption("BETWEEN_INCLUDE_BOTH", "~사이 시간 (둘 다 포함)")
         )
 
         val (itemCard, itemInputs) = addExtractorBlock(
