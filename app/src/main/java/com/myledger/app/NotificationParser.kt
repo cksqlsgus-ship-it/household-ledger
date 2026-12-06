@@ -1171,10 +1171,6 @@ object NotificationParser {
             val allIncluded = includes.all { token -> lowerText.contains(token.lowercase(Locale.KOREA)) }
             if (!allIncluded) continue
 
-            val excludes = splitTokens(tpl.excludeWords).filterNot { it.contains("~") }
-            val hasExcluded = excludes.any { token -> lowerText.contains(token.lowercase(Locale.KOREA)) }
-            if (hasExcluded) continue
-
             return tpl
         }
         return null
