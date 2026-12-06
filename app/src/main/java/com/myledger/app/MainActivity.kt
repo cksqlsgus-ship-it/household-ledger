@@ -689,6 +689,47 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
 
         return updatedCount
     }
+    private fun reprocessIgnoredAlerts(): Int {
+        val ignoredList = LedgerStorage.getIgnoredAlerts(this)
+        if (ignoredList.isEmpty()) return 0
+
+        var restoredCount = 0
+        for (ign in ignoredList) {
+            val combined = listOf(ign.title.trim(), ign.body.trim())
+                .filter { it.isNotEmpty() }
+                .joinToString("\n")
+            if (combined.isBlank()) continue
+
+            val decision = NotificationParser.evaluateFilterDecision(this, combined)
+            if (decision == FilterDecision.PASS) {
+                val parsed = NotificationParser.parse(this, ign.title, ign.body)
+                if (parsed.shouldSave && parsed.amount > 0L) {
+                    val effectiveTs = parsed.parsedTimestamp
+                        ?: if (ign.timestamp > 0L) ign.timestamp else System.currentTimeMillis()
+                    LedgerStorage.addOrMergeRecord(
+                        context = this,
+                        type = parsed.type,
+                        category = parsed.category,
+                        merchant = parsed.merchant,
+                        fromAccount = parsed.fromAccount,
+                        toAccount = parsed.toAccount,
+                        balanceInfo = parsed.balanceInfo,
+                        item = parsed.itemSummary,
+                        quantity = parsed.totalQuantity,
+                        amount = parsed.amount,
+                        raw = parsed.cleanRawText,
+                        itemsJson = parsed.itemsJson,
+                        imagePath = "",
+                        auto = true,
+                        customTimestamp = effectiveTs
+                    )
+                    LedgerStorage.removeIgnoredAlert(this, ign.id)
+                    restoredCount += 1
+                }
+            }
+        }
+        return restoredCount
+    }
 
     private fun parseSubItems(recordObj: JSONObject): List<SubItemDraft> {
         val fallbackCat = recordObj.optString("category", "기타")
@@ -2756,21 +2797,21 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
 
             val applyRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.END
-                setPadding(0, dp(4), 0, 0)
-            }
-            applyRow.addView(makePillButton(isDark, "바뀐 규칙 적용 (보류함 + 기존 내역)") {
+                gravity = Gravity.END}
+                            applyRow.addView(makePillButton(isDark, "바뀐 규칙 적용 (보류·무시함 + 기존 내역)") {
                 val (promoted, ignored) = LedgerStorage.reprocessUnmatchedAlerts(this)
+                val restoredFromIgnored = reprocessIgnoredAlerts()
                 val deletedIgnored = deleteIgnoredExistingRecords()
                 val existingChanged = applyAndModeRulesToExistingRecords()
                 val tplUpdated = applyTemplatesToExistingRecords()
                 refreshUI()
                 Toast.makeText(
                     this,
-                    "보류함 기록 ${promoted}건 / 무시이동 ${ignored}건 / 무시삭제 ${deletedIgnored}건 / 분류 ${existingChanged}건 / 양식 반영 ${tplUpdated}건",
+                    "보류함 기록 ${promoted}건 / 무시복구 ${restoredFromIgnored}건 / 무시이동 ${ignored}건 / 무시삭제 ${deletedIgnored}건 / 분류 ${existingChanged}건 / 양식 반영 ${tplUpdated}건",
                     Toast.LENGTH_LONG
                 ).show()
             })
+
             rulesBox.addView(applyRow)
             groupCard.addView(rulesBox)
         }
