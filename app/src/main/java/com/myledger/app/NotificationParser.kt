@@ -458,13 +458,13 @@ object NotificationParser {
                 val absStart = beforeText.lastIndexOf(lastLine)
                 return MatchSpan(lastLine, absStart, absStart + lastLine.length)
             }
-            "BETWEEN", "BETWEEN_INCLUDE_START", "BETWEEN_INCLUDE_END", "BETWEEN_INCLUSIVE" -> {
+            "BETWEEN", "BETWEEN_INCLUDE_START", "BETWEEN_INCLUDE_END", "BETWEEN_INCLUSIVE", "BETWEEN_INCLUDE_BOTH" -> {
                 val s = startMarker.trim()
                 val e = endMarker.trim()
                 if (s.isEmpty() && e.isEmpty()) return null
 
-                val incStart = (cleanMode == "BETWEEN_INCLUDE_START")
-                val incEnd = (cleanMode == "BETWEEN_INCLUDE_END" || cleanMode == "BETWEEN_INCLUSIVE")
+                val incStart = (cleanMode == "BETWEEN_INCLUDE_START" || cleanMode == "BETWEEN_INCLUDE_BOTH")
+                val incEnd = (cleanMode == "BETWEEN_INCLUDE_END" || cleanMode == "BETWEEN_INCLUSIVE" || cleanMode == "BETWEEN_INCLUDE_BOTH")
 
                 val sIdx = if (s.isNotEmpty()) findMarkerIndex(source, s, 0) else 0
                 if (s.isNotEmpty() && sIdx < 0) return null
@@ -850,7 +850,8 @@ object NotificationParser {
                             mMode == "BETWEEN" ||
                             mMode == "BETWEEN_INCLUDE_END" ||
                             mMode == "BETWEEN_INCLUSIVE" ||
-                            mMode == "BETWEEN_INCLUDE_START"
+                            mMode == "BETWEEN_INCLUDE_START" ||
+                            mMode == "BETWEEN_INCLUDE_BOTH"
                         )
                     merchant = extractTextField(
                         source = workingText,
@@ -1325,6 +1326,14 @@ object NotificationParser {
                 }
                 extracted.ifEmpty { fallback }
             }
+            "BETWEEN_INCLUDE_BOTH" -> {
+                val s = startMarker.trim()
+                val e = endMarker.trim()
+                val extracted = sliceBetweenRaw(source, s, e, includeStartMarker = true, includeEndMarker = true).ifEmpty {
+                    if (fullSourceFallback.isNotEmpty()) sliceBetweenRaw(fullSourceFallback, s, e, includeStartMarker = true, includeEndMarker = true) else ""
+                }
+                extracted.ifEmpty { fallback }
+            }
             else -> fallback
         }
 
@@ -1367,11 +1376,11 @@ object NotificationParser {
                 }
                 extractLastNumber(sliced.ifEmpty { source })
             }
-            "BETWEEN", "BETWEEN_INCLUDE_END", "BETWEEN_INCLUSIVE", "BETWEEN_INCLUDE_START" -> {
+            "BETWEEN", "BETWEEN_INCLUDE_END", "BETWEEN_INCLUSIVE", "BETWEEN_INCLUDE_START", "BETWEEN_INCLUDE_BOTH" -> {
                 val s = startMarker.trim()
                 val e = endMarker.trim()
-                val incStart = (cleanMode == "BETWEEN_INCLUDE_START")
-                val incEnd = (cleanMode == "BETWEEN_INCLUDE_END" || cleanMode == "BETWEEN_INCLUSIVE")
+                val incStart = (cleanMode == "BETWEEN_INCLUDE_START" || cleanMode == "BETWEEN_INCLUDE_BOTH")
+                val incEnd = (cleanMode == "BETWEEN_INCLUDE_END" || cleanMode == "BETWEEN_INCLUSIVE" || cleanMode == "BETWEEN_INCLUDE_BOTH")
                 val sliced = sliceBetweenRaw(source, s, e, includeStartMarker = incStart, includeEndMarker = incEnd).ifEmpty {
                     if (fullSourceFallback.isNotEmpty()) sliceBetweenRaw(fullSourceFallback, s, e, includeStartMarker = incStart, includeEndMarker = incEnd) else ""
                 }
