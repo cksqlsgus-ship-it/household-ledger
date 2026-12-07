@@ -4290,10 +4290,13 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
                 styleDialogEditText(this, isDark)
             }
             container.addView(edit)
-            return edit
-        }
+                            return edit
+            }
 
-        val merchantEdit = makeLabeledInput("제목 / 결제처", oldMerchant)
+            val oldTitle = recordObj.optString("title", "")
+            val titleEdit = makeLabeledInput("제목", oldTitle)
+            val merchantEdit = makeLabeledInput("결제처", oldMerchant)
+
         val fromEdit = makeLabeledInput("보낸 곳 / 결제수단", oldFrom)
         val toEdit = makeLabeledInput("받는 곳 / 결제처·계좌", oldTo)
         val amtEdit = makeLabeledInput("합산 금액 (원)", oldAmt.toString(), isNumber = true)
@@ -4509,7 +4512,8 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
                     imagePath = pendingImagePath,
                     dateStr = editedDateStr,
                     timestamp = editedTimestamp,
-                    itemsJson = newItemsJson
+                    itemsJson = newItemsJson,
+                    title = titleEdit.text.toString().trim()
                 )
                 dialogImageView = null
                 refreshUI()
@@ -4627,6 +4631,10 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
                     multiItemBlockEnd = obj.optString("multiItemBlockEnd", ""),
                     excludeExtractedItems = obj.optBoolean("excludeExtractedItems", true),
                     extractionOrder = obj.optString("extractionOrder", ""),
+                    titleMode = obj.optString("titleMode", "AUTO"),
+                    titleValue = obj.optString("titleValue", ""),
+                    titleStart = obj.optString("titleStart", ""),
+                    titleEnd = obj.optString("titleEnd", ""),
                     merchantMode = obj.optString("merchantMode", "AUTO"),
                     merchantValue = obj.optString("merchantValue", ""),
                     merchantStart = obj.optString("merchantStart", ""),
