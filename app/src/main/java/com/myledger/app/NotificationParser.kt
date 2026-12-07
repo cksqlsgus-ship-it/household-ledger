@@ -19,6 +19,7 @@ data class ParsedEntry(
     val shouldSave: Boolean,
     val type: String,
     val category: String,
+    val title: String = "",
     val merchant: String,
     val fromAccount: String,
     val toAccount: String,
@@ -61,6 +62,7 @@ object NotificationParser {
         "AMOUNT",
         "QUANTITY",
         "TIME",
+        "TITLE",
         "MERCHANT",
         "FROM_ACCOUNT",
         "TO_ACCOUNT"
@@ -178,7 +180,8 @@ object NotificationParser {
     }
 
     fun parse(context: Context, title: String, text: String): ParsedEntry {
-        val rawCombined = listOf(title.trim(), text.trim())
+        val cleanInputTitle = title.trim()
+        val rawCombined = listOf(cleanInputTitle, text.trim())
             .filter { it.isNotEmpty() }
             .joinToString("\n")
             .trim()
@@ -187,7 +190,7 @@ object NotificationParser {
         val matchedTemplate = findMatchingTemplate(templates, rawCombined)
 
         val cleanedText = removeExcludedLines(rawCombined, matchedTemplate?.excludeWords.orEmpty())
-        val fallbackMerchant = title.trim().ifEmpty {
+        val fallbackMerchant = cleanInputTitle.ifEmpty {
             cleanedText.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: "기타 내역"
         }
 
@@ -199,6 +202,7 @@ object NotificationParser {
                 shouldSave = false,
                 type = "exp",
                 category = "기타",
+                title = cleanInputTitle,
                 merchant = fallbackMerchant,
                 fromAccount = "",
                 toAccount = "",
@@ -218,6 +222,7 @@ object NotificationParser {
                 template = matchedTemplate,
                 rawCombined = rawCombined,
                 cleanedText = cleanedText,
+                fallbackTitle = cleanInputTitle,
                 fallbackMerchant = fallbackMerchant,
                 classifyRule = classifyRule
             )
@@ -231,6 +236,7 @@ object NotificationParser {
             shouldSave = (decision == FilterDecision.PASS && amount > 0L),
             type = resolvedType,
             category = resolvedCategory,
+            title = cleanInputTitle,
             merchant = fallbackMerchant,
             fromAccount = "",
             toAccount = "",
@@ -257,6 +263,7 @@ object NotificationParser {
                         else -> "exp"
                     },
                     category = template.category.ifBlank { "기타" },
+                    title = "",
                     merchant = "",
                     fromAccount = "",
                     toAccount = "",
@@ -281,6 +288,7 @@ object NotificationParser {
             template = template,
             rawCombined = rawCombined,
             cleanedText = cleanedText,
+            fallbackTitle = "",
             fallbackMerchant = fallbackMerchant,
             classifyRule = classifyRule
         )
@@ -385,6 +393,34 @@ object NotificationParser {
             stripAmountsIfRange = false
         ).trim()
         return parseTimeFromSnippet(rawSnippet)
+    }
+
+    private fun resolveTemplateTitle(
+        template: ParserTemplate,
+        source: String,
+        fallbackTitle: String,
+        fullSourceFallback: String
+    ): String {
+        val tMode = template.titleMode.trim().uppercase(Locale.KOREA)
+        val isRangeMode = (
+            tMode == "AFTER" ||
+                tMode == "BEFORE" ||
+                tMode == "BETWEEN" ||
+                tMode == "BETWEEN_INCLUDE_END" ||
+                tMode == "BETWEEN_INCLUSIVE" ||
+                tMode == "BETWEEN_INCLUDE_START" ||
+                tMode == "BETWEEN_INCLUDE_BOTH"
+            )
+        return extractTextField(
+            source = source,
+            mode = template.titleMode,
+            fixedOrSingle = template.titleValue,
+            startMarker = template.titleStart,
+            endMarker = template.titleEnd,
+            fallback = if (tMode == "AUTO" || tMode.isBlank()) fallbackTitle else "",
+            fullSourceFallback = fullSourceFallback,
+            stripAmountsIfRange = isRangeMode
+        )
     }
 
     private fun cleanItemName(rawName: String, ignoreWordsRaw: String): String {
@@ -575,6 +611,7 @@ object NotificationParser {
         template: ParserTemplate,
         rawCombined: String,
         cleanedText: String,
+        fallbackTitle: String,
         fallbackMerchant: String,
         classifyRule: AutoRule?
     ): TemplatePreviewResult {
@@ -600,6 +637,7 @@ object NotificationParser {
                     shouldSave = false,
                     type = resolvedType,
                     category = resolvedCategory,
+                    title = fallbackTitle,
                     merchant = fallbackMerchant,
                     fromAccount = "",
                     toAccount = "",
@@ -623,6 +661,8 @@ object NotificationParser {
         val itemCandidates = mutableListOf<ItemCandidate>()
         var itemLoopExecuted = false
 
+        var title = ""
+        var titleStepExecuted = false
         var merchant = ""
         var fromAccount = ""
         var toAccount = ""
@@ -842,6 +882,15 @@ object NotificationParser {
                     customTs = res.first
                     customDateLabel = res.second
                 }
+                "TITLE" -> {
+                    titleStepExecuted = true
+                    title = resolveTemplateTitle(
+                        template = template,
+                        source = workingText,
+                        fallbackTitle = fallbackTitle,
+                        fullSourceFallback = classificationSource
+                    )
+                }
                 "MERCHANT" -> {
                     val mMode = template.merchantMode.trim().uppercase(Locale.KOREA)
                     val isRangeMode = (
@@ -901,6 +950,15 @@ object NotificationParser {
             customDateLabel = res.second
         }
 
+        if (!titleStepExecuted) {
+            title = resolveTemplateTitle(
+                template = template,
+                source = workingText,
+                fallbackTitle = fallbackTitle,
+                fullSourceFallback = classificationSource
+            )
+        }
+
         val nf = NumberFormat.getNumberInstance(Locale.KOREA)
         val itemsArr = JSONArray()
         val summaryLines = mutableListOf<String>()
@@ -950,6 +1008,7 @@ object NotificationParser {
                 shouldSave = canSave,
                 type = resolvedType,
                 category = resolvedCategory,
+                title = title,
                 merchant = merchant,
                 fromAccount = fromAccount,
                 toAccount = toAccount,
@@ -1426,7 +1485,7 @@ object NotificationParser {
         }
 
         val searchFrom = if (start.isNotEmpty()) sIdx + start.length else 0
-        val eIdx = if (end.isNotEmpty()) findMarkerIndex(source, end, searchFrom) else source.length
+        val eIdx = if (end.isNotEmpty()) findMarkerIndex(source, e, searchFrom) else source.length
         if (end.isNotEmpty() && eIdx < 0) return ""
 
         val contentEnd = if (end.isNotEmpty()) {
