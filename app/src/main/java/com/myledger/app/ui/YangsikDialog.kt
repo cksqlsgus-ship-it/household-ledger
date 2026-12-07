@@ -168,9 +168,10 @@ object YangsikDialog {
             "TIME" to "TIME",
             "알림시간" to "TIME",
             "시간" to "TIME",
+            "TITLE" to "TITLE",
+            "제목" to "TITLE",
             "MERCHANT" to "MERCHANT",
             "결제처" to "MERCHANT",
-            "제목" to "MERCHANT",
             "FROM_ACCOUNT" to "FROM_ACCOUNT",
             "보낸곳" to "FROM_ACCOUNT",
             "결제수단" to "FROM_ACCOUNT",
@@ -655,7 +656,7 @@ object YangsikDialog {
         }
 
         orderCard.addView(TextView(activity).apply {
-            text = "인식 순서 (1순위 ~ 9순위 자유 선택 · 안 쓸 칸은 '선택 안 함')"
+            text = "인식 순서 (1순위 ~ 10순위 자유 선택 · 안 쓸 칸은 '선택 안 함')"
             textSize = activity.sp(11.5f)
             setTextColor(secColor)
             setTypeface(null, Typeface.BOLD)
@@ -670,6 +671,7 @@ object YangsikDialog {
             ModeOption("AMOUNT", "총금액"),
             ModeOption("QUANTITY", "총수량"),
             ModeOption("TIME", "알림시간"),
+            ModeOption("TITLE", "제목"),
             ModeOption("MERCHANT", "결제처"),
             ModeOption("FROM_ACCOUNT", "보낸곳"),
             ModeOption("TO_ACCOUNT", "받는곳")
@@ -680,7 +682,7 @@ object YangsikDialog {
         )
 
         val orderSpinners = mutableListOf<Spinner>()
-        (0 until 9).forEach { slotIdx ->
+        (0 until 10).forEach { slotIdx ->
             val row = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -892,14 +894,26 @@ object YangsikDialog {
             endHint = "끝 문자"
         )
 
+        val (titleCard, titleInputs) = addExtractorBlock(
+            fieldLabel = "제목 추출",
+            options = textOptions,
+            initialCode = existing?.titleMode ?: "AUTO",
+            initialValue = existing?.titleValue ?: "",
+            initialStart = existing?.titleStart ?: "",
+            initialEnd = existing?.titleEnd ?: "",
+            valueHint = "고정 제목(예: Google Play 주문) 또는 ~뒤/~앞 기준 문자",
+            startHint = "시작 문자",
+            endHint = "끝 문자"
+        )
+
         val (merchantCard, merchantInputs) = addExtractorBlock(
-            fieldLabel = "결제처 / 제목 추출",
+            fieldLabel = "결제처 추출",
             options = textOptions,
             initialCode = existing?.merchantMode ?: "AUTO",
             initialValue = existing?.merchantValue ?: "",
             initialStart = existing?.merchantStart ?: "",
             initialEnd = existing?.merchantEnd ?: "",
-            valueHint = "고정 결제처(예: 쿠팡) 또는 ~뒤/~앞 기준 문자",
+            valueHint = "고정 결제처(예: 쿠팡(주)) 또는 ~뒤/~앞 기준 문자",
             startHint = "시작 문자",
             endHint = "끝 문자"
         )
@@ -1017,6 +1031,10 @@ object YangsikDialog {
                 multiItemBlockEnd = blockEndEdit.text.toString().trim(),
                 excludeExtractedItems = excludeItemsOn,
                 extractionOrder = mappedOrder,
+                titleMode = getSelectedModeCode(titleInputs),
+                titleValue = titleInputs.valueEdit.text.toString().trim(),
+                titleStart = titleInputs.startEdit.text.toString().trim(),
+                titleEnd = titleInputs.endEdit.text.toString().trim(),
                 merchantMode = getSelectedModeCode(merchantInputs),
                 merchantValue = merchantInputs.valueEdit.text.toString().trim(),
                 merchantStart = merchantInputs.startEdit.text.toString().trim(),
@@ -1100,7 +1118,8 @@ object YangsikDialog {
             parsedOutputView.text = buildString {
                 append("저장 여부: ${if (p.shouldSave) "기록됨" else "저장 안 됨 / 확인 필요"}\n")
                 append("종류/카테고리: ${p.type} / ${p.category}\n")
-                append("결제처/제목: ${p.merchant.ifEmpty { "-" }}\n")
+                append("제목: ${p.title.ifEmpty { "-" }}\n")
+                append("결제처: ${p.merchant.ifEmpty { "-" }}\n")
                 append("경로(보낸곳→받는곳): $flowDesc\n")
                 append("알림시간: $timeDesc\n")
                 append("총 금액: ${nf.format(p.amount)}원 · 총 수량: ${p.totalQuantity.ifEmpty { "-" }}\n\n")
@@ -1149,7 +1168,7 @@ object YangsikDialog {
             "품목·수량" to listOf(itemCard, itemQuantityCard, quantityCard),
             "품목가격·총액" to listOf(itemAmountCard, amountCard),
             "알림시간" to listOf(timeCard),
-            "결제처·계좌" to listOf(merchantCard, fromAccCard, toAccCard),
+            "제목·결제처·계좌" to listOf(titleCard, merchantCard, fromAccCard, toAccCard),
             "미리보기" to listOfNotNull(previewCard, deleteRuleBtn)
         )
 
