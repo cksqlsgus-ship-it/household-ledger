@@ -28,7 +28,11 @@ data class ParserTemplate(
     val multiItemEnabled: Boolean = true,
     val multiItemBlockEnd: String = "판매자",
     val excludeExtractedItems: Boolean = true,
-    val extractionOrder: String = "ITEMS,ITEM_AMOUNT,ITEM_QUANTITY,AMOUNT,QUANTITY,TIME,MERCHANT,FROM_ACCOUNT,TO_ACCOUNT",
+    val extractionOrder: String = "ITEMS,ITEM_AMOUNT,ITEM_QUANTITY,AMOUNT,QUANTITY,TIME,TITLE,MERCHANT,FROM_ACCOUNT,TO_ACCOUNT",
+    val titleMode: String = "AUTO",
+    val titleValue: String = "",
+    val titleStart: String = "",
+    val titleEnd: String = "",
     val merchantMode: String = "AUTO",
     val merchantValue: String = "",
     val merchantStart: String = "",
@@ -264,8 +268,12 @@ object LedgerStorage {
                         excludeExtractedItems = obj.optBoolean("excludeExtractedItems", true),
                         extractionOrder = obj.optString(
                             "extractionOrder",
-                            "ITEMS,ITEM_AMOUNT,ITEM_QUANTITY,AMOUNT,QUANTITY,TIME,MERCHANT,FROM_ACCOUNT,TO_ACCOUNT"
+                            "ITEMS,ITEM_AMOUNT,ITEM_QUANTITY,AMOUNT,QUANTITY,TIME,TITLE,MERCHANT,FROM_ACCOUNT,TO_ACCOUNT"
                         ),
+                        titleMode = obj.optString("titleMode", "AUTO"),
+                        titleValue = obj.optString("titleValue", ""),
+                        titleStart = obj.optString("titleStart", ""),
+                        titleEnd = obj.optString("titleEnd", ""),
                         merchantMode = obj.optString("merchantMode", "AUTO"),
                         merchantValue = obj.optString("merchantValue", ""),
                         merchantStart = obj.optString("merchantStart", ""),
@@ -328,6 +336,10 @@ object LedgerStorage {
                     put("multiItemBlockEnd", t.multiItemBlockEnd)
                     put("excludeExtractedItems", t.excludeExtractedItems)
                     put("extractionOrder", t.extractionOrder)
+                    put("titleMode", t.titleMode)
+                    put("titleValue", t.titleValue)
+                    put("titleStart", t.titleStart)
+                    put("titleEnd", t.titleEnd)
                     put("merchantMode", t.merchantMode)
                     put("merchantValue", t.merchantValue)
                     put("merchantStart", t.merchantStart)
@@ -552,6 +564,7 @@ object LedgerStorage {
                             context = context,
                             type = parsed.type,
                             category = parsed.category,
+                            title = parsed.title,
                             merchant = parsed.merchant,
                             fromAccount = parsed.fromAccount,
                             toAccount = parsed.toAccount,
@@ -951,7 +964,8 @@ object LedgerStorage {
         itemsJson: String = "[]",
         imagePath: String = "",
         auto: Boolean,
-        customTimestamp: Long? = null
+        customTimestamp: Long? = null,
+        title: String = ""
     ) {
         val ts = customTimestamp ?: System.currentTimeMillis()
         val dateStr = SimpleDateFormat("MM/dd HH:mm", Locale.KOREA).format(Date(ts))
@@ -978,6 +992,7 @@ object LedgerStorage {
             put("id", uniqueId)
             put("type", type)
             put("category", category)
+            put("title", title)
             put("merchant", merchant)
             put("desc", merchant)
             put("fromAccount", fromAccount)
@@ -1013,13 +1028,15 @@ object LedgerStorage {
         quantity: String,
         amount: Long,
         dateStr: String,
-        timestamp: Long
+        timestamp: Long,
+        title: String = ""
     ) {
         val records = getRecords(context)
         val newObj = JSONObject().apply {
             put("id", "${timestamp}_${records.length()}_${(Math.random() * 1000).toInt()}")
             put("type", type)
             put("category", category)
+            put("title", title)
             put("merchant", merchant)
             put("desc", merchant)
             put("fromAccount", fromAccount)
@@ -1058,7 +1075,8 @@ object LedgerStorage {
         imagePath: String,
         dateStr: String? = null,
         timestamp: Long? = null,
-        itemsJson: String? = null
+        itemsJson: String? = null,
+        title: String? = null
     ) {
         val records = getRecords(context)
         for (i in 0 until records.length()) {
@@ -1066,6 +1084,7 @@ object LedgerStorage {
             if (obj.optString("id") == id) {
                 obj.put("type", type)
                 obj.put("category", category)
+                if (title != null) obj.put("title", title)
                 obj.put("merchant", merchant)
                 obj.put("desc", merchant)
                 obj.put("fromAccount", fromAccount)
