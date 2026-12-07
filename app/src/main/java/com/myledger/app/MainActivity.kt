@@ -3099,6 +3099,15 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
         tplHeaderRow.addView(makePillButton(isDark, "+ 규칙 추가") {
             YangsikDialog.show(this, null) { refreshUI() }
         })
+                    tplHeaderRow.addView(makePillButton(isDark, "가져오기") {
+                showImportTemplateDialog()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { leftMargin = dp(6) }
+            })
+
         groupCard.addView(tplHeaderRow)
 
         val templates = LedgerStorage.getParserTemplates(this)
@@ -4537,6 +4546,132 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
                 }
             } catch (_: Exception) {
             }
+        }
+                if (requestCode == REQ_IMPORT_TEMPLATE_JSON) {
+            try {
+                val text = contentResolver.openInputStream(uri)
+                    ?.bufferedReader()
+                    ?.use { it.readText() }
+                    .orEmpty()
+                importTemplatesFromJsonText(text)
+            } catch (e: Exception) {
+                Toast.makeText(this, "파일 읽기 실패: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+                    private val REQ_IMPORT_TEMPLATE_JSON = 9101
+
+    private fun showImportTemplateDialog() {
+        val isDark = LedgerStorage.isDarkMode(this)
+        val edit = EditText(this).apply {
+            hint = "여기에 템플릿 JSON 코드를 붙여넣거나 아래에서 파일을 선택하세요."
+            minLines = 6
+            gravity = Gravity.TOP or Gravity.START
+            textSize = sp(12f)
+            styleDialogEditText(this@MainActivity, isDark)
+        }
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(8))
+            addView(edit)
+        }
+
+        AlertDialog.Builder(this, getDialogTheme(isDark))
+            .setTitle("양식 규칙 (템플릿) 가져오기")
+            .setView(box)
+            .setPositiveButton("붙여넣기 적용") { _, _ ->
+                importTemplatesFromJsonText(edit.text.toString())
+            }
+            .setNeutralButton("파일에서 불러오기") { _, _ ->
+                val intent = android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                }
+                startActivityForResult(intent, REQ_IMPORT_TEMPLATE_JSON)
+            }
+            .setNegativeButton("취소", null)
+            .show()
+    }
+
+    private fun importTemplatesFromJsonText(rawJson: String) {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty()) {
+            Toast.makeText(this, "JSON 내용이 비어 있습니다.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            val arr = if (trimmed.startsWith("[")) {
+                org.json.JSONArray(trimmed)
+            } else {
+                org.json.JSONArray().put(org.json.JSONObject(trimmed))
+            }
+
+            var added = 0
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val name = obj.optString("name", "").trim()
+                val includeWords = obj.optString("includeWords", "").trim()
+                if (name.isEmpty() || includeWords.isEmpty()) continue
+
+                val tpl = ParserTemplate(
+                    id = "",
+                    name = name,
+                    includeWords = includeWords,
+                    excludeWords = obj.optString("excludeWords", ""),
+                    itemExcludeWords = obj.optString("itemExcludeWords", ""),
+                    itemNameIgnoreWords = obj.optString("itemNameIgnoreWords", ""),
+                    actionType = obj.optString("actionType", "exp"),
+                    category = obj.optString("category", "기타"),
+                    multiItemEnabled = obj.optBoolean("multiItemEnabled", true),
+                    multiItemBlockEnd = obj.optString("multiItemBlockEnd", ""),
+                    excludeExtractedItems = obj.optBoolean("excludeExtractedItems", true),
+                    extractionOrder = obj.optString("extractionOrder", ""),
+                    merchantMode = obj.optString("merchantMode", "AUTO"),
+                    merchantValue = obj.optString("merchantValue", ""),
+                    merchantStart = obj.optString("merchantStart", ""),
+                    merchantEnd = obj.optString("merchantEnd", ""),
+                    fromAccountMode = obj.optString("fromAccountMode", "AUTO"),
+                    fromAccountValue = obj.optString("fromAccountValue", ""),
+                    fromAccountStart = obj.optString("fromAccountStart", ""),
+                    fromAccountEnd = obj.optString("fromAccountEnd", ""),
+                    toAccountMode = obj.optString("toAccountMode", "AUTO"),
+                    toAccountValue = obj.optString("toAccountValue", ""),
+                    toAccountStart = obj.optString("toAccountStart", ""),
+                    toAccountEnd = obj.optString("toAccountEnd", ""),
+                    itemMode = obj.optString("itemMode", "AUTO"),
+                    itemValue = obj.optString("itemValue", ""),
+                    itemStart = obj.optString("itemStart", ""),
+                    itemEnd = obj.optString("itemEnd", ""),
+                    itemQuantityMode = obj.optString("itemQuantityMode", "AUTO"),
+                    itemQuantityValue = obj.optString("itemQuantityValue", ""),
+                    itemQuantityStart = obj.optString("itemQuantityStart", ""),
+                    itemQuantityEnd = obj.optString("itemQuantityEnd", ""),
+                    itemAmountMode = obj.optString("itemAmountMode", "AUTO"),
+                    itemAmountValue = obj.optString("itemAmountValue", ""),
+                    itemAmountStart = obj.optString("itemAmountStart", ""),
+                    itemAmountEnd = obj.optString("itemAmountEnd", ""),
+                    amountMode = obj.optString("amountMode", "FIRST"),
+                    amountValue = obj.optString("amountValue", ""),
+                    amountStart = obj.optString("amountStart", ""),
+                    amountEnd = obj.optString("amountEnd", ""),
+                    quantityMode = obj.optString("quantityMode", "AUTO"),
+                    quantityValue = obj.optString("quantityValue", ""),
+                    quantityStart = obj.optString("quantityStart", ""),
+                    quantityEnd = obj.optString("quantityEnd", ""),
+                    timeMode = obj.optString("timeMode", "AUTO"),
+                    timeValue = obj.optString("timeValue", ""),
+                    timeStart = obj.optString("timeStart", ""),
+                    timeEnd = obj.optString("timeEnd", "")
+                )
+                LedgerStorage.addParserTemplate(this, tpl)
+                added++
+            }
+
+            refreshUI()
+            Toast.makeText(this, "양식 규칙 ${added}건을 가져왔습니다.", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "JSON 형식이 올바르지 않습니다: ${e.message}", Toast.LENGTH_LONG).show()
         }
     }
 }
