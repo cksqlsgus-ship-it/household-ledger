@@ -4568,7 +4568,7 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
             minLines = 6
             gravity = Gravity.TOP or Gravity.START
             textSize = sp(12f)
-            styleDialogEditText(this@MainActivity, isDark)
+            styleDialogEditText(this, isDark)
         }
 
         val box = LinearLayout(this).apply {
