@@ -176,6 +176,11 @@ object NotificationParser {
             }
         }
 
+        val fixedList = LedgerStorage.getFixedExpenses(context)
+        if (findMatchingFixedExpense(fixedList, text) != null) {
+            return FilterDecision.PASS
+        }
+
         return FilterDecision.UNMATCHED
     }
 
@@ -227,6 +232,51 @@ object NotificationParser {
                 classifyRule = classifyRule
             )
             return exec.parsed
+        }
+
+        val fixedList = LedgerStorage.getFixedExpenses(context)
+        val matchedFixed = findMatchingFixedExpense(fixedList, rawCombined)
+        if (matchedFixed != null) {
+            val fixedCleaned = removeExcludedLines(rawCombined, matchedFixed.excludeWords)
+            val resolvedType = if (matchedFixed.actionType == "trn") "trn" else "exp"
+            val defaultCat = if (resolvedType == "trn") "이체/계좌이동" else "고정 지출"
+            val resolvedCategory = matchedFixed.category.ifBlank { defaultCat }
+            val resolvedTitle = matchedFixed.title.ifBlank { cleanInputTitle }
+            val resolvedMerchant = matchedFixed.merchant.ifBlank {
+                matchedFixed.title.ifBlank { fallbackMerchant }
+            }
+            val extractedAmt = extractFirstNumber(fixedCleaned)
+            val finalAmount = if (extractedAmt > 0L) extractedAmt else matchedFixed.amount
+
+            val nf = NumberFormat.getNumberInstance(Locale.KOREA)
+            val itemTitle = matchedFixed.title.ifBlank { resolvedMerchant }
+            val itemsArr = JSONArray().apply {
+                put(
+                    JSONObject().apply {
+                        put("name", itemTitle)
+                        put("qty", 1)
+                        put("amount", finalAmount)
+                        put("category", resolvedCategory)
+                    }
+                )
+            }
+            val itemSummary = "• [$resolvedCategory] $itemTitle (1건) : ${nf.format(finalAmount)}원"
+
+            return ParsedEntry(
+                shouldSave = (finalAmount > 0L),
+                type = resolvedType,
+                category = resolvedCategory,
+                title = resolvedTitle,
+                merchant = resolvedMerchant,
+                fromAccount = matchedFixed.fromAccount,
+                toAccount = matchedFixed.toAccount,
+                balanceInfo = "",
+                itemSummary = itemSummary,
+                totalQuantity = "1건",
+                amount = finalAmount,
+                cleanRawText = fixedCleaned,
+                itemsJson = itemsArr.toString()
+            )
         }
 
         val amount = extractFirstNumber(cleanedText)
@@ -1248,6 +1298,22 @@ object NotificationParser {
         return null
     }
 
+    private fun findMatchingFixedExpense(fixedList: List<FixedExpenseItem>, text: String): FixedExpenseItem? {
+        if (text.isBlank()) return null
+        val lowerText = text.lowercase(Locale.KOREA)
+
+        for (fe in fixedList) {
+            val rawKw = fe.keyword.ifBlank { fe.title }
+            val includeGroups = splitIncludeWordGroups(rawKw)
+            if (includeGroups.isEmpty()) continue
+            val anyGroupMatched = includeGroups.any { group ->
+                group.all { token -> lowerText.contains(token.lowercase(Locale.KOREA)) }
+            }
+            if (anyGroupMatched) return fe
+        }
+        return null
+    }
+
     private fun removeRangeFromText(
         source: String,
         startToken: String,
@@ -1497,7 +1563,7 @@ object NotificationParser {
         }
 
         val searchFrom = if (start.isNotEmpty()) sIdx + start.length else 0
-        val eIdx = if (end.isNotEmpty()) findMarkerIndex(source, end, searchFrom) else source.length
+        val eIdx = if (end.isNotEmpty()) findMarkerIndex(source, e, searchFrom) else source.length
         if (end.isNotEmpty() && eIdx < 0) return ""
 
         val contentEnd = if (end.isNotEmpty()) {
