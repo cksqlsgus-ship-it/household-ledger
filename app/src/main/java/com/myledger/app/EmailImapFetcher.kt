@@ -76,7 +76,8 @@ object EmailImapFetcher {
                     itemsJson = parsed.itemsJson,
                     imagePath = "",
                     auto = true,
-                    customTimestamp = recordTs
+                    customTimestamp = recordTs,
+                    title = parsed.title
                 )
                 importedCount++
             }
