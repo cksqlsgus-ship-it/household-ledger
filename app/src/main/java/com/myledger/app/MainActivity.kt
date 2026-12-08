@@ -624,6 +624,7 @@ class MainActivity : Activity() {
 
             val currentType = obj.optString("type", "exp")
             val currentCat = obj.optString("category", "기타")
+            val currentTitle = obj.optString("title", "")
             val currentMerchant = obj.optString("merchant", obj.optString("desc", ""))
             val currentFrom = obj.optString("fromAccount", "")
             val currentTo = obj.optString("toAccount", "")
@@ -634,6 +635,7 @@ class MainActivity : Activity() {
             val currentImg = obj.optString("imagePath", "")
             val currentDate = obj.optString("date", "")
             val currentTs = getRecordTimestamp(obj)
+            val newTitle = parsed.title.ifBlank { currentTitle }
 
             val newMerchant = parsed.merchant.ifBlank { currentMerchant }
             val newItem = parsed.itemSummary.ifBlank { currentItem }
@@ -653,6 +655,7 @@ class MainActivity : Activity() {
 val newRaw = parsed.cleanRawText.ifBlank { rawText }
 
             val changed = (parsed.type != currentType) ||
+                (newTitle != currentTitle) ||
                 (parsed.category != currentCat) ||
                 (newMerchant != currentMerchant) ||
                 (parsed.fromAccount != currentFrom) ||
@@ -681,7 +684,8 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
                     imagePath = currentImg,
                     dateStr = newDate,
                     timestamp = newTs,
-                    itemsJson = newItemsJson
+                    itemsJson = newItemsJson,
+                    title = newTitle
                 )
                 updatedCount += 1
             }
@@ -721,7 +725,8 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
                         itemsJson = parsed.itemsJson,
                         imagePath = "",
                         auto = true,
-                        customTimestamp = effectiveTs
+                        customTimestamp = effectiveTs,
+                        title = parsed.title
                     )
                     LedgerStorage.removeIgnoredAlert(this, ign.id)
                     restoredCount += 1
