@@ -3735,20 +3735,25 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
                 setTypeface(null, Typeface.BOLD)
             })
 
-            leftCol.addView(TextView(this).apply {
-                text = merchant
-                setTextColor(entryColor)
-                textSize = sp(if (compact) 14f else 15.5f)
-                setTypeface(null, Typeface.BOLD)
-                setPadding(0, dp(2), 0, dp(2))
-            })
+                 val recTitle = obj.optString("title", "").trim()
+        leftCol.addView(TextView(this).apply {
+            text = recTitle.ifEmpty { merchant }
+            setTextColor(entryColor)
+            textSize = sp(if (compact) 14f else 15.5f)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, dp(2), 0, dp(2))
+        })
 
-            val subLine = buildString {
-                append(date)
-                if (flowText.isNotEmpty()) {
-                    append(" · $flowText")
-                }
+        val subLine = buildString {
+            append(date)
+            if (recTitle.isNotEmpty() && merchant.isNotEmpty() && merchant != recTitle && !flowText.contains(merchant)) {
+                append(" · $merchant")
             }
+            if (flowText.isNotEmpty()) {
+                append(" · $flowText")
+            }
+        }
+
             leftCol.addView(TextView(this).apply {
                 text = subLine
                 setTextColor(textSecondary)
