@@ -189,6 +189,29 @@ object YangsikDialog {
             .distinct()
     }
 
+    private fun extractIncludeWordGroups(rawInclude: String): MutableList<String> {
+        val groups = rawInclude.split("|", "\n")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toMutableList()
+        if (groups.isEmpty()) {
+            groups.add("")
+        }
+        return groups
+    }
+
+    private fun mergeIncludeWordGroups(groups: List<String>): String {
+        return groups
+            .map { group ->
+                group.split(",")
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .joinToString(", ")
+            }
+            .filter { it.isNotEmpty() }
+            .joinToString(" | ")
+    }
+
     private fun mergeExcludeWordsWithRanges(baseWords: String, ranges: List<ExcludeRangeDraft>): String {
         val parts = baseWords.split(",", "\n", "|")
             .map { it.trim() }
@@ -554,8 +577,112 @@ object YangsikDialog {
         // 1. 기본·조건 카드
         val basicInfoCard = makeSectionCard()
         addSectionTitle(basicInfoCard, "기본 조건 및 분류")
-        val nameEdit = addTextEdit(basicInfoCard, "규칙 이름", existing?.name ?: "", "예: 쿠팡 다품목 주문")
-        val includeEdit = addTextEdit(basicInfoCard, "포함 단어 (쉼표 구분)", existing?.includeWords ?: "", "예: 쿠팡, 구매금액, 판매자")
+        val nameEdit = addTextEdit(basicInfoCard, "규칙 이름", existing?.name ?: "", "예: 택시 결제")
+
+        val includeWordGroups = extractIncludeWordGroups(existing?.includeWords.orEmpty())
+        val includeEditRows = mutableListOf<EditText>()
+
+        val includeHeaderRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = activity.dp(8)
+                bottomMargin = activity.dp(4)
+            }
+        }
+        includeHeaderRow.addView(TextView(activity).apply {
+            text = "포함 단어 (칸 안 쉼표=모두 일치 · 추가 칸=하나라도 일치)"
+            textSize = activity.sp(11.5f)
+            setTextColor(secColor)
+            setTypeface(null, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = activity.dp(6)
+            }
+        })
+
+        val includeRowsHost = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        fun syncIncludeWordGroups() {
+            for (i in includeWordGroups.indices) {
+                if (i < includeEditRows.size) {
+                    includeWordGroups[i] = includeEditRows[i].text.toString()
+                }
+            }
+        }
+
+        fun rebuildIncludeWordRows() {
+            includeRowsHost.removeAllViews()
+            includeEditRows.clear()
+
+            includeWordGroups.forEachIndexed { idx, groupText ->
+                val gCard = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = activity.roundBg(subCardBg, 10)
+                    setPadding(activity.dp(8), activity.dp(8), activity.dp(8), activity.dp(8))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = activity.dp(6) }
+                }
+
+                val topBar = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = activity.dp(4) }
+                }
+                topBar.addView(TextView(activity).apply {
+                    text = "포함 단어 ${idx + 1}"
+                    textSize = activity.sp(11f)
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(labelColor)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                if (includeWordGroups.size > 1) {
+                    topBar.addView(TextView(activity).apply {
+                        text = "삭제"
+                        textSize = activity.sp(11f)
+                        setTypeface(null, Typeface.BOLD)
+                        setTextColor(Color.parseColor("#E56B6F"))
+                        setPadding(activity.dp(8), activity.dp(2), activity.dp(2), activity.dp(2))
+                        setOnClickListener {
+                            syncIncludeWordGroups()
+                            includeWordGroups.removeAt(idx)
+                            rebuildIncludeWordRows()
+                        }
+                    })
+                }
+                gCard.addView(topBar)
+
+                val gEdit = EditText(activity).apply {
+                    setText(groupText)
+                    hint = if (idx == 0) "예: 택시, 카카오" else "예: 인천e음"
+                    textSize = activity.sp(13.5f)
+                    styleDialogEditText(activity, this, isDark)
+                }
+                gCard.addView(gEdit)
+
+                includeRowsHost.addView(gCard)
+                includeEditRows.add(gEdit)
+            }
+        }
+
+        includeHeaderRow.addView(makePillButton(activity, isDark, "+ 포함 단어 추가", isActive = true) {
+            syncIncludeWordGroups()
+            includeWordGroups.add("")
+            rebuildIncludeWordRows()
+        })
+
+        basicInfoCard.addView(includeHeaderRow)
+        basicInfoCard.addView(includeRowsHost)
+        rebuildIncludeWordRows()
 
         basicInfoCard.addView(TextView(activity).apply {
             text = "종류 및 카테고리"
@@ -1005,11 +1132,13 @@ object YangsikDialog {
         }
 
         fun buildDraftTemplate(): ParserTemplate {
+            syncIncludeWordGroups()
             syncExcludeRanges()
             syncItemExcludeRanges()
             val actionCode = actionKeys.getOrElse(actionSpinner.selectedItemPosition) { "exp" }
             val selectedCat = catSpinner.selectedItem.toString()
             val mappedOrder = collectSelectedOrderCodes()
+            val combinedIncWords = mergeIncludeWordGroups(includeWordGroups)
             val combinedExWords = mergeExcludeWordsWithRanges(
                 baseWords = excludeEdit.text.toString().trim(),
                 ranges = excludeRanges
@@ -1021,7 +1150,7 @@ object YangsikDialog {
             return ParserTemplate(
                 id = existing?.id ?: "",
                 name = nameEdit.text.toString().trim().ifEmpty { "미리보기 규칙" },
-                includeWords = includeEdit.text.toString().trim(),
+                includeWords = combinedIncWords,
                 excludeWords = combinedExWords,
                 itemExcludeWords = combinedItemExWords,
                 itemNameIgnoreWords = itemNameIgnoreEdit.text.toString().trim(),
@@ -1250,14 +1379,15 @@ object YangsikDialog {
             .setTitle(if (existing == null) "양식 규칙 추가" else "양식 규칙 수정")
             .setView(outerRoot)
             .setPositiveButton("저장") { _, _ ->
+                syncIncludeWordGroups()
                 val tplName = nameEdit.text.toString().trim()
-                val incWords = includeEdit.text.toString().trim()
+                val incWords = mergeIncludeWordGroups(includeWordGroups)
                 if (tplName.isEmpty() || incWords.isEmpty()) {
                     Toast.makeText(activity, "규칙 이름과 포함 단어를 입력해 주세요.", Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
 
-                val built = buildDraftTemplate().copy(name = tplName)
+                val built = buildDraftTemplate().copy(name = tplName, includeWords = incWords)
                 if (existing == null) {
                     LedgerStorage.addParserTemplate(activity, built)
                 } else {
