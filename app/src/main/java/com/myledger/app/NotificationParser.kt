@@ -1221,15 +1221,27 @@ object NotificationParser {
         }
     }
 
+    private fun splitIncludeWordGroups(raw: String): List<List<String>> {
+        return raw.split("|", "\n")
+            .map { group ->
+                group.split(",")
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+            }
+            .filter { it.isNotEmpty() }
+    }
+
     private fun findMatchingTemplate(templates: List<ParserTemplate>, text: String): ParserTemplate? {
         if (text.isBlank()) return null
         val lowerText = text.lowercase(Locale.KOREA)
 
         for (tpl in templates) {
-            val includes = splitTokens(tpl.includeWords)
-            if (includes.isEmpty()) continue
-            val allIncluded = includes.all { token -> lowerText.contains(token.lowercase(Locale.KOREA)) }
-            if (!allIncluded) continue
+            val includeGroups = splitIncludeWordGroups(tpl.includeWords)
+            if (includeGroups.isEmpty()) continue
+            val anyGroupMatched = includeGroups.any { group ->
+                group.all { token -> lowerText.contains(token.lowercase(Locale.KOREA)) }
+            }
+            if (!anyGroupMatched) continue
 
             return tpl
         }
