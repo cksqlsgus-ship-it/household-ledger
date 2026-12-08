@@ -109,7 +109,14 @@ data class FixedExpenseItem(
     val startDay: Int,
     val endDay: Int,
     val amount: Long,
-    val keyword: String
+    val keyword: String,
+    val actionType: String = "exp",
+    val category: String = "고정 지출",
+    val merchant: String = "",
+    val fromAccount: String = "",
+    val toAccount: String = "",
+    val excludeWords: String = "",
+    val amountMode: String = "FIXED"
 )
 
 object LedgerStorage {
@@ -772,10 +779,10 @@ object LedgerStorage {
         val raw = prefs(context).getString(KEY_FIXED_EXPENSES, null)
         if (raw == null) {
             val defaults = listOf(
-                FixedExpenseItem("fe_1", "관리비", 20, 25, 130000L, "관리비"),
-                FixedExpenseItem("fe_2", "유튜브", 1, 5, 14900L, "유튜브"),
-                FixedExpenseItem("fe_3", "월세", 25, 25, 650000L, "월세"),
-                FixedExpenseItem("fe_4", "통신비", 15, 20, 55000L, "통신비")
+                FixedExpenseItem("fe_1", "관리비", 20, 25, 130000L, "관리비", "exp", "고정 지출"),
+                FixedExpenseItem("fe_2", "유튜브", 1, 5, 14900L, "유튜브", "exp", "구독/통신"),
+                FixedExpenseItem("fe_3", "월세", 25, 25, 650000L, "월세", "exp", "고정 지출"),
+                FixedExpenseItem("fe_4", "통신비", 15, 20, 55000L, "통신비", "exp", "구독/통신")
             )
             saveFixedExpenses(context, defaults)
             return defaults
@@ -788,6 +795,8 @@ object LedgerStorage {
                 val legacyDay = obj.optInt("payDay", 1)
                 val sDay = if (obj.has("startDay")) obj.optInt("startDay", legacyDay) else legacyDay
                 val eDay = if (obj.has("endDay")) obj.optInt("endDay", sDay) else sDay
+                val actionType = obj.optString("actionType", "exp")
+                val defaultCat = if (actionType == "trn") "이체/계좌이동" else "고정 지출"
                 list.add(
                     FixedExpenseItem(
                         id = obj.optString("id", "fe_$i"),
@@ -795,7 +804,14 @@ object LedgerStorage {
                         startDay = sDay,
                         endDay = eDay,
                         amount = obj.optLong("amount", 0L),
-                        keyword = obj.optString("keyword", "")
+                        keyword = obj.optString("keyword", ""),
+                        actionType = actionType,
+                        category = obj.optString("category", defaultCat).ifBlank { defaultCat },
+                        merchant = obj.optString("merchant", ""),
+                        fromAccount = obj.optString("fromAccount", ""),
+                        toAccount = obj.optString("toAccount", ""),
+                        excludeWords = obj.optString("excludeWords", ""),
+                        amountMode = obj.optString("amountMode", "FIXED")
                     )
                 )
             }
@@ -817,10 +833,37 @@ object LedgerStorage {
                     put("payDay", item.startDay)
                     put("amount", item.amount)
                     put("keyword", item.keyword)
+                    put("actionType", item.actionType)
+                    put("category", item.category)
+                    put("merchant", item.merchant)
+                    put("fromAccount", item.fromAccount)
+                    put("toAccount", item.toAccount)
+                    put("excludeWords", item.excludeWords)
+                    put("amountMode", item.amountMode)
                 }
             )
         }
         prefs(context).edit().putString(KEY_FIXED_EXPENSES, arr.toString()).apply()
+    }
+
+    fun addFixedExpense(context: Context, item: FixedExpenseItem) {
+        val list = getFixedExpenses(context).toMutableList()
+        val newId = if (item.id.isBlank()) "fe_${System.currentTimeMillis()}" else item.id
+        val cleanTitle = item.title.trim()
+        val defaultCat = if (item.actionType == "trn") "이체/계좌이동" else "고정 지출"
+        list.add(
+            item.copy(
+                id = newId,
+                title = cleanTitle,
+                keyword = item.keyword.trim().ifEmpty { cleanTitle },
+                category = item.category.trim().ifEmpty { defaultCat },
+                merchant = item.merchant.trim(),
+                fromAccount = item.fromAccount.trim(),
+                toAccount = item.toAccount.trim(),
+                excludeWords = item.excludeWords.trim()
+            )
+        )
+        saveFixedExpenses(context, list)
     }
 
     fun addFixedExpense(
@@ -831,9 +874,9 @@ object LedgerStorage {
         amount: Long,
         keyword: String
     ) {
-        val list = getFixedExpenses(context).toMutableList()
-        list.add(
-            FixedExpenseItem(
+        addFixedExpense(
+            context = context,
+            item = FixedExpenseItem(
                 id = "fe_${System.currentTimeMillis()}",
                 title = title.trim(),
                 startDay = startDay,
@@ -842,6 +885,26 @@ object LedgerStorage {
                 keyword = keyword.trim().ifEmpty { title.trim() }
             )
         )
+    }
+
+    fun updateFixedExpense(context: Context, item: FixedExpenseItem) {
+        val cleanTitle = item.title.trim()
+        val defaultCat = if (item.actionType == "trn") "이체/계좌이동" else "고정 지출"
+        val list = getFixedExpenses(context).map {
+            if (it.id == item.id) {
+                item.copy(
+                    title = cleanTitle,
+                    keyword = item.keyword.trim().ifEmpty { cleanTitle },
+                    category = item.category.trim().ifEmpty { defaultCat },
+                    merchant = item.merchant.trim(),
+                    fromAccount = item.fromAccount.trim(),
+                    toAccount = item.toAccount.trim(),
+                    excludeWords = item.excludeWords.trim()
+                )
+            } else {
+                it
+            }
+        }
         saveFixedExpenses(context, list)
     }
 
@@ -977,11 +1040,24 @@ object LedgerStorage {
             val exAmt = existing.optLong("amount", 0L)
             val exType = existing.optString("type", "exp")
             val exMerchant = existing.optString("merchant", existing.optString("desc", "")).trim()
+            val exTitle = existing.optString("title", "").trim()
+
             if (exAmt == amount &&
                 exType == type &&
                 exMerchant == merchant.trim() &&
                 exTs > 0L &&
                 kotlin.math.abs(ts - exTs) <= 60_000L
+            ) {
+                return
+            }
+
+            if (type == "trn" &&
+                exType == "trn" &&
+                exAmt == amount &&
+                title.trim().isNotEmpty() &&
+                exTitle == title.trim() &&
+                exTs > 0L &&
+                kotlin.math.abs(ts - exTs) <= 3_600_000L
             ) {
                 return
             }
