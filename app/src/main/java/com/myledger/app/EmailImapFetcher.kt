@@ -114,6 +114,39 @@ object EmailImapFetcher {
     }
 
     private fun extractMultipartText(multipart: Multipart): String {
+        val isAlternative = multipart.contentType?.lowercase()?.contains("multipart/alternative") == true
+        if (isAlternative) {
+            var plainText = ""
+            var htmlText = ""
+            for (i in 0 until multipart.count) {
+                val bodyPart = multipart.getBodyPart(i)
+                val mimeType = bodyPart.contentType?.lowercase() ?: ""
+                when (val partContent = bodyPart.content) {
+                    is String -> {
+                        if (mimeType.contains("text/html")) {
+                            htmlText = stripHtml(partContent)
+                        } else if (mimeType.contains("text/plain")) {
+                            plainText = partContent.trim()
+                        }
+                    }
+                    is Multipart -> {
+                        val nested = extractMultipartText(partContent)
+                        if (nested.isNotBlank()) {
+                            if (mimeType.contains("html")) {
+                                htmlText = nested
+                            } else if (plainText.isBlank()) {
+                                plainText = nested
+                            }
+                        }
+                    }
+                }
+            }
+            return when {
+                plainText.length >= 50 || htmlText.isBlank() -> plainText.ifBlank { htmlText }
+                else -> htmlText
+            }
+        }
+
         val sb = StringBuilder()
         for (i in 0 until multipart.count) {
             val bodyPart = multipart.getBodyPart(i)
