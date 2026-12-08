@@ -606,7 +606,8 @@ class MainActivity : Activity() {
 
     private fun applyTemplatesToExistingRecords(): Int {
         val templates = LedgerStorage.getParserTemplates(this)
-        if (templates.isEmpty()) return 0
+        val fixedRules = LedgerStorage.getFixedExpenses(this)
+        if (templates.isEmpty() && fixedRules.isEmpty()) return 0
 
         val allRecords = LedgerStorage.getRecords(this)
         var updatedCount = 0
@@ -652,7 +653,7 @@ class MainActivity : Activity() {
             } else {
                 currentDate
             }
-val newRaw = parsed.cleanRawText.ifBlank { rawText }
+            val newRaw = parsed.cleanRawText.ifBlank { rawText }
 
             val changed = (parsed.type != currentType) ||
                 (newTitle != currentTitle) ||
@@ -666,7 +667,6 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
                 (newItemsJson != currentItemsJson) ||
                 (newDate != currentDate) ||
                 (newRaw != rawText)
-
 
             if (changed) {
                 LedgerStorage.updateRecord(
@@ -693,6 +693,7 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
 
         return updatedCount
     }
+
     private fun reprocessIgnoredAlerts(): Int {
         val ignoredList = LedgerStorage.getIgnoredAlerts(this)
         if (ignoredList.isEmpty()) return 0
@@ -1692,12 +1693,17 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
         val leftCategories = listOf("전체") + NotificationParser.CATEGORIES
         for (cat in leftCategories) {
             val isSelected = (cat == selectedAnalysisCategory)
-            val cnt = if (cat == "고정 지출") {
-                fixedItems.size
-            } else if (cat == "전체") {
+            val cnt = if (cat == "전체") {
                 periodRecords.size
             } else {
                 catCountInPeriod[cat] ?: 0
+            }
+
+            val displayCatLabel = if (cat == "이체/계좌이동") "자동이체·이체" else cat
+            val subCountLabel = if (cat == "이체/계좌이동") {
+                "${cnt}건 · 규칙${fixedItems.size}"
+            } else {
+                "${cnt}건"
             }
 
             val catItem = LinearLayout(this).apply {
@@ -1720,8 +1726,8 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
             }
 
             catItem.addView(TextView(this).apply {
-                text = cat
-                textSize = sp(11.5f)
+                text = displayCatLabel
+                textSize = sp(if (cat == "이체/계좌이동") 11f else 11.5f)
                 gravity = Gravity.CENTER
                 isSingleLine = true
                 setTypeface(null, if (isSelected) Typeface.BOLD else Typeface.NORMAL)
@@ -1729,7 +1735,7 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
             })
 
             catItem.addView(TextView(this).apply {
-                text = if (cat == "고정 지출") "${cnt}개" else "${cnt}건"
+                text = subCountLabel
                 textSize = sp(10f)
                 gravity = Gravity.CENTER
                 setTextColor(if (isSelected) Color.parseColor("#FDE8E8") else textSecondary)
@@ -1753,8 +1759,8 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
 
         val nf = NumberFormat.getNumberInstance(Locale.KOREA)
 
-        if (selectedAnalysisCategory == "고정 지출") {
-            renderFixedExpensePanel(
+        if (selectedAnalysisCategory == "이체/계좌이동") {
+            renderAutoTransferAndFixedPanel(
                 isDark = isDark,
                 rightContent = rightContent,
                 bgCard = bgCard,
@@ -1763,12 +1769,9 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
                 textSecondary = textSecondary,
                 expColor = expColor,
                 incColor = incColor,
+                trnColor = trnColor,
                 nf = nf
             )
-            rightScroll.addView(rightContent)
-            splitRoot.addView(rightScroll)
-            contentHost.addView(splitRoot)
-            return
         }
 
         rightContent.addView(
@@ -1857,9 +1860,14 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
         } else {
             ""
         }
+        val sectionHeaderTitle = if (selectedAnalysisCategory == "이체/계좌이동") {
+            "자동이체·이체 내역"
+        } else {
+            selectedAnalysisCategory
+        }
         rightContent.addView(
             buildSummaryCard(
-                title = "[$selectedAnalysisCategory] ${getPeriodDisplayLabel()}$shareText",
+                title = "[$sectionHeaderTitle] ${getPeriodDisplayLabel()}$shareText",
                 totalInc = selInc,
                 totalExp = selExp,
                 totalTrn = selTrn,
@@ -1954,7 +1962,7 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
                 }
         } else {
             pieCard.addView(TextView(this).apply {
-                text = "[$selectedAnalysisCategory] 세부 품목별 비중"
+                text = "[$sectionHeaderTitle] 세부 품목별 비중"
                 setTextColor(textPrimary)
                 textSize = sp(13f)
                 setTypeface(null, Typeface.BOLD)
@@ -2018,7 +2026,7 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
         rightContent.addView(pieCard)
 
         rightContent.addView(TextView(this).apply {
-            text = "[$selectedAnalysisCategory] 내역 ${targetRecords.size}건 · 최신순"
+            text = "[$sectionHeaderTitle] 내역 ${targetRecords.size}건 · 최신순"
             setTextColor(textSecondary)
             textSize = sp(12f)
             setTypeface(null, Typeface.BOLD)
@@ -2032,7 +2040,7 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
         contentHost.addView(splitRoot)
     }
 
-    private fun renderFixedExpensePanel(
+    private fun renderAutoTransferAndFixedPanel(
         isDark: Boolean,
         rightContent: LinearLayout,
         bgCard: Int,
@@ -2041,6 +2049,7 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
         textSecondary: Int,
         expColor: Int,
         incColor: Int,
+        trnColor: Int,
         nf: NumberFormat
     ) {
         val nowCal = Calendar.getInstance()
@@ -2052,15 +2061,16 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
         val fixedList = LedgerStorage.getFixedExpenses(this)
         val allRecords = LedgerStorage.getRecords(this)
 
-        val thisMonthExpRecords = mutableListOf<Pair<JSONObject, Int>>()
+        val thisMonthRecords = mutableListOf<Pair<JSONObject, Int>>()
         for (i in 0 until allRecords.length()) {
             val r = allRecords.getJSONObject(i)
-            if (r.optString("type", "exp") != "exp") continue
+            val rType = r.optString("type", "exp")
+            if (rType != "exp" && rType != "trn") continue
             val ts = getRecordTimestamp(r)
             if (ts <= 0L) continue
             val c = Calendar.getInstance().apply { timeInMillis = ts }
             if (c.get(Calendar.YEAR) == curYear && c.get(Calendar.MONTH) == curMonth) {
-                thisMonthExpRecords.add(r to c.get(Calendar.DAY_OF_MONTH))
+                thisMonthRecords.add(r to c.get(Calendar.DAY_OF_MONTH))
             }
         }
 
@@ -2071,17 +2081,33 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
         val statusPairs = fixedList.map { fe ->
             val startD = resolveBoundDay(curYear, curMonth, fe.startDay, isEnd = false)
             val endD = resolveBoundDay(curYear, curMonth, fe.endDay, isEnd = true).coerceAtLeast(startD)
-            val kw = fe.keyword.ifEmpty { fe.title }.lowercase(Locale.KOREA)
-            val prefix = fe.title.take(2).lowercase(Locale.KOREA)
+            val rawKw = fe.keyword.ifBlank { fe.title }
+            val kwGroups = rawKw.split("|", "\n")
+                .map { grp -> grp.split(",").map { it.trim().lowercase(Locale.KOREA) }.filter { it.isNotEmpty() } }
+                .filter { it.isNotEmpty() }
+            val titleLower = fe.title.trim().lowercase(Locale.KOREA)
+            val merchantLower = fe.merchant.trim().lowercase(Locale.KOREA)
+            val toAccLower = fe.toAccount.trim().lowercase(Locale.KOREA)
 
-            val matchedEntry = thisMonthExpRecords.firstOrNull { (r, rDay) ->
-                val m = r.optString("merchant", "").lowercase(Locale.KOREA)
-                val itm = r.optString("item", "").lowercase(Locale.KOREA)
+            val matchedEntry = thisMonthRecords.firstOrNull { (r, rDay) ->
+                if (rDay !in startD..endD) return@firstOrNull false
+                val hay = listOf(
+                    r.optString("title", ""),
+                    r.optString("merchant", ""),
+                    r.optString("fromAccount", ""),
+                    r.optString("toAccount", ""),
+                    r.optString("item", ""),
+                    r.optString("raw", "")
+                ).joinToString(" ").lowercase(Locale.KOREA)
                 val amt = r.optLong("amount", 0L)
-                val inRange = rDay in startD..endD
-                val nameMatched = (kw.isNotEmpty() && (m.contains(kw) || itm.contains(kw))) ||
-                    (kotlin.math.abs(amt - fe.amount) <= 1000L && prefix.isNotEmpty() && m.contains(prefix))
-                inRange && nameMatched
+
+                val groupMatched = kwGroups.any { grp -> grp.all { tok -> hay.contains(tok) } }
+                val titleMatched = titleLower.isNotEmpty() && hay.contains(titleLower)
+                val merchantMatched = merchantLower.isNotEmpty() && hay.contains(merchantLower)
+                val accountAmtMatched = toAccLower.isNotEmpty() && hay.contains(toAccLower) &&
+                    kotlin.math.abs(amt - fe.amount) <= 1000L
+
+                groupMatched || titleMatched || merchantMatched || accountAmtMatched
             }
 
             val isDone = matchedEntry != null
@@ -2107,13 +2133,13 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
         }
 
         summaryCard.addView(TextView(this).apply {
-            text = "$monthLabel 고정 지출 예정 합계"
+            text = "$monthLabel 정기 자동이체 · 고정 예정 합계"
             setTextColor(textSecondary)
             textSize = sp(11f)
             gravity = Gravity.CENTER
         })
         summaryCard.addView(TextView(this).apply {
-            text = "${nf.format(plannedTotal.toLong())}원"
+            text = "${nf.format(plannedTotal)}원"
             setTextColor(textPrimary)
             textSize = sp(22f)
             setTypeface(null, Typeface.BOLD)
@@ -2126,14 +2152,14 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
             gravity = Gravity.CENTER
         }
         subRow.addView(TextView(this).apply {
-            text = "완료 ${nf.format(doneTotal.toLong())}원"
+            text = "완료 ${nf.format(doneTotal)}원"
             setTextColor(incColor)
             textSize = sp(12f)
             setTypeface(null, Typeface.BOLD)
             setPadding(dp(8), 0, dp(8), 0)
         })
         subRow.addView(TextView(this).apply {
-            text = "남은 예정 ${nf.format(remainingTotal.toLong())}원"
+            text = "남은 예정 ${nf.format(remainingTotal)}원"
             setTextColor(expColor)
             textSize = sp(12f)
             setTypeface(null, Typeface.BOLD)
@@ -2142,7 +2168,7 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
         summaryCard.addView(subRow)
 
         summaryCard.addView(TextView(this).apply {
-            text = "항목별 지정 기간(시작일 ~ 종료일) 내 결제를 자동 확인합니다."
+            text = "이체(⇄) 및 지출(-) 내역을 자동 대조하고 알림 수신 시 템플릿처럼 분류합니다."
             setTextColor(textSecondary)
             textSize = sp(10.5f)
             gravity = Gravity.CENTER
@@ -2158,18 +2184,18 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(8) }
         }
-        topBtnRow.addView(makePillButton(isDark, "+ 고정비 추가", isActive = true) {
-            showAddFixedExpenseDialog()
+        topBtnRow.addView(makePillButton(isDark, "+ 자동이체·고정 규칙 추가", isActive = true) {
+            showFixedExpenseTemplateDialog(null)
         })
         rightContent.addView(topBtnRow)
 
         if (statusPairs.isEmpty()) {
             rightContent.addView(TextView(this).apply {
-                text = "등록된 고정 지출이 없습니다.\n'+ 고정비 추가'로 월세, 관리비, 통신비, 유튜브 등을 등록해 보세요."
+                text = "등록된 자동이체 · 고정 규칙이 없습니다.\n'+ 자동이체·고정 규칙 추가'로 적금, 월세, 관리비, 통신비 등을 템플릿처럼 등록해 보세요."
                 setTextColor(textSecondary)
                 textSize = sp(12f)
                 gravity = Gravity.CENTER
-                setPadding(0, dp(24), 0, dp(24))
+                setPadding(0, dp(18), 0, dp(18))
             })
             return
         }
@@ -2178,10 +2204,11 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
             val startD = resolveBoundDay(curYear, curMonth, fe.startDay, isEnd = false)
             val endD = resolveBoundDay(curYear, curMonth, fe.endDay, isEnd = true).coerceAtLeast(startD)
             val dDiff = startD - curDay
+            val isTransferRule = (fe.actionType == "trn")
 
             val dDayLabel = when {
                 isDone -> "✓ 완료"
-                curDay in startD..endD -> "결제 기간 중"
+                curDay in startD..endD -> "기간 중"
                 dDiff > 0 -> "예정 (D-$dDiff)"
                 else -> "기간 지남 (${curDay - endD}일)"
             }
@@ -2190,6 +2217,8 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
                 curDay in startD..endD || dDiff in 0..2 -> expColor
                 else -> textSecondary
             }
+            val typeTagText = if (isTransferRule) "⇄ 이체" else "- 지출"
+            val typeTagColor = if (isTransferRule) trnColor else expColor
 
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -2215,12 +2244,23 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
             val hasMonthEnd = isEndOfMonthToken(fe.startDay) || isEndOfMonthToken(fe.endDay)
             val resolvedRangeHint = if (hasMonthEnd) " (${startD}~${endD}일)" else ""
 
-            infoCol.addView(TextView(this).apply {
-                text = "[$dDayLabel] · $rangeLabel$resolvedRangeHint"
+            val badgeRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            badgeRow.addView(TextView(this).apply {
+                text = "[$dDayLabel] · $rangeLabel$resolvedRangeHint  "
                 setTextColor(badgeColor)
                 textSize = sp(10.5f)
                 setTypeface(null, Typeface.BOLD)
             })
+            badgeRow.addView(TextView(this).apply {
+                text = "$typeTagText · ${fe.category}"
+                setTextColor(typeTagColor)
+                textSize = sp(10.5f)
+                setTypeface(null, Typeface.BOLD)
+            })
+            infoCol.addView(badgeRow)
 
             infoCol.addView(TextView(this).apply {
                 text = fe.title
@@ -2230,21 +2270,38 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
                 setPadding(0, dp(2), 0, 0)
             })
 
-            val subMeta = if (fe.keyword.isNotEmpty() && fe.keyword != fe.title) {
-                "매칭어: ${fe.keyword}"
-            } else {
-                "예상 고정비"
+            val flowSummary = when {
+                fe.fromAccount.isNotEmpty() && fe.toAccount.isNotEmpty() ->
+                    "경로: ${fe.fromAccount} → ${fe.toAccount}"
+                fe.fromAccount.isNotEmpty() && fe.merchant.isNotEmpty() ->
+                    "경로: ${fe.fromAccount} → ${fe.merchant}"
+                fe.fromAccount.isNotEmpty() ->
+                    "출금/결제수단: ${fe.fromAccount}"
+                fe.toAccount.isNotEmpty() ->
+                    "입금 계좌: ${fe.toAccount}"
+                fe.merchant.isNotEmpty() && fe.merchant != fe.title ->
+                    "결제처: ${fe.merchant}"
+                else -> ""
             }
+            if (flowSummary.isNotEmpty()) {
+                infoCol.addView(TextView(this).apply {
+                    text = flowSummary
+                    setTextColor(textPrimary)
+                    textSize = sp(11f)
+                    setPadding(0, dp(2), 0, 0)
+                })
+            }
+
             infoCol.addView(TextView(this).apply {
-                text = subMeta
+                text = "매칭어: ${fe.keyword}"
                 setTextColor(textSecondary)
                 textSize = sp(10.5f)
             })
             topLine.addView(infoCol)
 
             topLine.addView(TextView(this).apply {
-                text = "${nf.format(effectiveAmt.toLong())}원"
-                setTextColor(if (isDone) incColor else expColor)
+                text = "${nf.format(effectiveAmt)}원"
+                setTextColor(if (isDone) incColor else typeTagColor)
                 textSize = sp(14f)
                 setTypeface(null, Typeface.BOLD)
             })
@@ -2280,21 +2337,27 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
                         }
                         val ts = cal.timeInMillis
                         val dStr = SimpleDateFormat("MM/dd HH:mm", Locale.KOREA).format(Date(ts))
+                        val recType = if (isTransferRule) "trn" else "exp"
+                        val recCat = fe.category.ifBlank { if (isTransferRule) "이체/계좌이동" else "고정 지출" }
+                        val recMerchant = fe.merchant.ifBlank { fe.title }
+
                         LedgerStorage.addManualRecordWithDate(
                             context = this@MainActivity,
-                            type = "exp",
-                            category = "고정 지출",
-                            merchant = fe.title,
-                            fromAccount = "",
-                            toAccount = "",
-                            item = "• [고정 지출] ${fe.title} (1건) : ${nf.format(fe.amount.toLong())}원",
+                            type = recType,
+                            category = recCat,
+                            merchant = recMerchant,
+                            fromAccount = fe.fromAccount,
+                            toAccount = fe.toAccount,
+                            item = "• [$recCat] ${fe.title} (1건) : ${nf.format(fe.amount)}원",
                             quantity = "1건",
                             amount = fe.amount,
                             dateStr = dStr,
-                            timestamp = ts
+                            timestamp = ts,
+                            title = fe.title
                         )
                         refreshUI()
-                        Toast.makeText(this@MainActivity, "\"${fe.title}\" 지출이 장부에 기록되었습니다.", Toast.LENGTH_SHORT).show()
+                        val kindWord = if (isTransferRule) "이체" else "지출"
+                        Toast.makeText(this@MainActivity, "\"${fe.title}\" ${kindWord}가 장부에 기록되었습니다.", Toast.LENGTH_SHORT).show()
                     }
                 }
                 btnRow.addView(recordNowBtn)
@@ -2311,7 +2374,7 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { rightMargin = dp(6) }
                 setOnClickListener {
-                    showEditFixedExpenseDialog(fe)
+                    showFixedExpenseTemplateDialog(fe)
                 }
             }
             btnRow.addView(editFixedBtn)
@@ -2334,129 +2397,36 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
         }
     }
 
-    private fun showAddFixedExpenseDialog() {
+    private fun showFixedExpenseTemplateDialog(existing: FixedExpenseItem?) {
         val isDark = LedgerStorage.isDarkMode(this)
-        val labelColor = if (isDark) Color.parseColor("#E5E7EB") else Color.parseColor("#374151")
+        val labelColor = if (isDark) Color.parseColor("#F5F5F7") else Color.parseColor("#111827")
+        val secColor = if (isDark) Color.parseColor("#98989D") else Color.parseColor("#6B7280")
+        val sectionBg = if (isDark) Color.parseColor("#232326") else Color.parseColor("#F3F4F6")
+        val subCardBg = if (isDark) Color.parseColor("#1B1B1E") else Color.WHITE
 
         val scroll = ScrollView(this)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(14), dp(18), dp(10))
+            setPadding(dp(16), dp(12), dp(16), dp(10))
         }
 
-        fun addField(label: String, hintStr: String, isNumber: Boolean = false): EditText {
-            box.addView(TextView(this).apply {
-                text = label
-                textSize = sp(12f)
-                setTextColor(labelColor)
-                setTypeface(null, Typeface.BOLD)
-                setPadding(0, dp(6), 0, dp(3))
-            })
-            val edit = EditText(this).apply {
-                hint = hintStr
-                textSize = sp(14f)
-                if (isNumber) inputType = InputType.TYPE_CLASS_NUMBER
-                styleDialogEditText(this, isDark)
+        fun makeCard(): LinearLayout {
+            return LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = roundBg(sectionBg, 14)
+                setPadding(dp(12), dp(10), dp(12), dp(12))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(10) }
             }
-            box.addView(edit)
-            return edit
         }
 
-        val titleEdit = addField("고정 지출 이름", "예: 월세, 관리비, 통신비, 유튜브")
-
-        box.addView(TextView(this).apply {
-            text = "결제 기간 (시작일 ~ 종료일 · 말일은 0 또는 말일)"
-            textSize = sp(12f)
-            setTextColor(labelColor)
-            setTypeface(null, Typeface.BOLD)
-            setPadding(0, dp(8), 0, dp(3))
-        })
-
-        val rangeRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        val startDayEdit = EditText(this).apply {
-            hint = "시작일 (예: 20, 말일)"
-            textSize = sp(14f)
-            inputType = InputType.TYPE_CLASS_TEXT
-            styleDialogEditText(this, isDark)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-
-        val tildeView = TextView(this).apply {
-            text = "~"
-            textSize = sp(16f)
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(labelColor)
-            setPadding(dp(8), 0, dp(8), 0)
-        }
-
-        val endDayEdit = EditText(this).apply {
-            hint = "종료일 (예: 25, 말일)"
-            textSize = sp(14f)
-            inputType = InputType.TYPE_CLASS_TEXT
-            styleDialogEditText(this, isDark)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-
-        rangeRow.addView(startDayEdit)
-        rangeRow.addView(tildeView)
-        rangeRow.addView(endDayEdit)
-        box.addView(rangeRow)
-
-        val amtEdit = addField("예상 금액 (원)", "숫자만 입력", isNumber = true)
-        val kwEdit = addField("알림/메일 자동 매칭 단어 (선택)", "비워두면 이름 기준으로 자동 확인")
-
-        scroll.addView(box)
-
-        AlertDialog.Builder(this, getDialogTheme(isDark))
-            .setTitle("고정 지출 추가")
-            .setView(scroll)
-            .setPositiveButton("저장") { _, _ ->
-                val title = titleEdit.text.toString().trim()
-                val startRaw = startDayEdit.text.toString().trim()
-                val endRaw = endDayEdit.text.toString().trim()
-                val startD = when {
-                    startRaw.isEmpty() && endRaw.isEmpty() -> 1
-                    startRaw.isEmpty() -> parseEndDayInput(endRaw)
-                    else -> parseStartDayInput(startRaw)
-                }
-                val endD = when {
-                    endRaw.isEmpty() && isEndOfMonthToken(startD) -> 0
-                    endRaw.isEmpty() -> startD
-                    else -> parseEndDayInput(endRaw)
-                }
-                val amt = amtEdit.text.toString().trim().toLongOrNull() ?: 0L
-                val kw = kwEdit.text.toString().trim().ifEmpty { title }
-
-                if (title.isNotEmpty() && amt > 0L) {
-                    LedgerStorage.addFixedExpense(this, title, startD, endD, amt, kw)
-                    refreshUI()
-                } else {
-                    Toast.makeText(this, "항목 이름과 금액을 입력해 주세요.", Toast.LENGTH_SHORT).show()
-                }
-            }
-            .setNegativeButton("취소", null)
-            .show()
-    }
-
-    private fun showEditFixedExpenseDialog(item: FixedExpenseItem) {
-        val isDark = LedgerStorage.isDarkMode(this)
-        val labelColor = if (isDark) Color.parseColor("#E5E7EB") else Color.parseColor("#374151")
-
-        val scroll = ScrollView(this)
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(14), dp(18), dp(10))
-        }
-
-        fun addField(label: String, initialValue: String, hintStr: String, isNumber: Boolean = false): EditText {
-            box.addView(TextView(this).apply {
+        fun addField(parent: LinearLayout, label: String, initialValue: String, hintStr: String, isNumber: Boolean = false): EditText {
+            parent.addView(TextView(this).apply {
                 text = label
-                textSize = sp(12f)
-                setTextColor(labelColor)
+                textSize = sp(11.5f)
+                setTextColor(secColor)
                 setTypeface(null, Typeface.BOLD)
                 setPadding(0, dp(6), 0, dp(3))
             })
@@ -2467,16 +2437,72 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
                 if (isNumber) inputType = InputType.TYPE_CLASS_NUMBER
                 styleDialogEditText(this, isDark)
             }
-            box.addView(edit)
+            parent.addView(edit)
             return edit
         }
 
-        val titleEdit = addField("고정 지출 이름", item.title, "예: 월세, 관리비, 통신비, 유튜브")
-
-        box.addView(TextView(this).apply {
-            text = "결제 기간 (시작일 ~ 종료일 · 말일은 0 또는 말일)"
-            textSize = sp(12f)
+        // 1. 기본 조건 및 기간 카드
+        val basicCard = makeCard()
+        basicCard.addView(TextView(this).apply {
+            text = "1. 기본 조건 및 정기 기간"
+            textSize = sp(13f)
             setTextColor(labelColor)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(4))
+        })
+
+        val titleEdit = addField(basicCard, "규칙 이름 (목록 제목)", existing?.title ?: "", "예: 적금 자동이체, 월세, 관리비, 유튜브")
+
+        basicCard.addView(TextView(this).apply {
+            text = "거래 종류 및 카테고리"
+            textSize = sp(11.5f)
+            setTextColor(secColor)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, dp(8), 0, dp(3))
+        })
+
+        val typeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val initTypeIdx = if (existing == null) 0 else if (existing.actionType == "trn") 0 else 1
+        val typeSpinner = makeThemedSpinner(this, isDark, listOf("⇄ (이체)", "- (지출)"), initTypeIdx).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(6)
+            }
+        }
+        val defaultCatForNew = "이체/계좌이동"
+        val initCatName = existing?.category?.ifBlank { defaultCatForNew } ?: defaultCatForNew
+        val initCatIdx = NotificationParser.CATEGORIES.indexOf(initCatName).coerceAtLeast(0)
+        val catSpinner = makeThemedSpinner(this, isDark, NotificationParser.CATEGORIES, initCatIdx).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f)
+        }
+        typeRow.addView(typeSpinner)
+        typeRow.addView(catSpinner)
+        basicCard.addView(typeRow)
+
+        var typeSpinnerReady = false
+        typeSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (!typeSpinnerReady) {
+                    typeSpinnerReady = true
+                    return
+                }
+                val currentCat = catSpinner.selectedItem.toString()
+                if (position == 0 && (currentCat == "고정 지출" || currentCat == "식비")) {
+                    val trnIdx = NotificationParser.CATEGORIES.indexOf("이체/계좌이동")
+                    if (trnIdx >= 0) catSpinner.setSelection(trnIdx)
+                } else if (position == 1 && currentCat == "이체/계좌이동") {
+                    val fixIdx = NotificationParser.CATEGORIES.indexOf("고정 지출")
+                    if (fixIdx >= 0) catSpinner.setSelection(fixIdx)
+                }
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
+        basicCard.addView(TextView(this).apply {
+            text = "결제 · 이체 기간 (시작일 ~ 종료일 · 말일은 0 또는 말일)"
+            textSize = sp(11.5f)
+            setTextColor(secColor)
             setTypeface(null, Typeface.BOLD)
             setPadding(0, dp(8), 0, dp(3))
         })
@@ -2485,8 +2511,11 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-
-        val startInitial = if (isEndOfMonthToken(item.startDay)) "말일" else item.startDay.toString()
+        val startInitial = if (existing != null) {
+            if (isEndOfMonthToken(existing.startDay)) "말일" else existing.startDay.toString()
+        } else {
+            ""
+        }
         val startDayEdit = EditText(this).apply {
             setText(startInitial)
             hint = "시작일 (예: 20, 말일)"
@@ -2495,7 +2524,6 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
             styleDialogEditText(this, isDark)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-
         val tildeView = TextView(this).apply {
             text = "~"
             textSize = sp(16f)
@@ -2503,8 +2531,11 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
             setTextColor(labelColor)
             setPadding(dp(8), 0, dp(8), 0)
         }
-
-        val endInitial = if (isEndOfMonthToken(item.endDay)) "말일" else item.endDay.toString()
+        val endInitial = if (existing != null) {
+            if (isEndOfMonthToken(existing.endDay)) "말일" else existing.endDay.toString()
+        } else {
+            ""
+        }
         val endDayEdit = EditText(this).apply {
             setText(endInitial)
             hint = "종료일 (예: 25, 말일)"
@@ -2513,21 +2544,186 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
             styleDialogEditText(this, isDark)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-
         rangeRow.addView(startDayEdit)
         rangeRow.addView(tildeView)
         rangeRow.addView(endDayEdit)
-        box.addView(rangeRow)
+        basicCard.addView(rangeRow)
+        box.addView(basicCard)
 
-        val amtEdit = addField("예상 금액 (원)", item.amount.toString(), "숫자만 입력", isNumber = true)
-        val kwEdit = addField("알림/메일 자동 매칭 단어 (선택)", item.keyword, "비워두면 이름 기준으로 자동 확인")
+        // 2. 템플릿 자동 입력 프리셋 카드
+        val presetCard = makeCard()
+        presetCard.addView(TextView(this).apply {
+            text = "2. 계좌 · 금액 프리셋 (자동 입력 및 원클릭 기록용)"
+            textSize = sp(13f)
+            setTextColor(labelColor)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(4))
+        })
+
+        val amtEdit = addField(
+            presetCard,
+            "예상 / 고정 금액 (원 · 알림에 금액이 있으면 실제 금액 우선)",
+            existing?.amount?.toString() ?: "",
+            "숫자만 입력",
+            isNumber = true
+        )
+        val merchantEdit = addField(
+            presetCard,
+            "결제처 / 상세 표시명 (선택)",
+            existing?.merchant ?: "",
+            "비워두면 규칙 이름과 동일하게 기록"
+        )
+        val fromAccEdit = addField(
+            presetCard,
+            "보낸 곳 / 출금 계좌 · 결제수단 (선택)",
+            existing?.fromAccount ?: "",
+            "예: 농협, 토스뱅크"
+        )
+        val toAccEdit = addField(
+            presetCard,
+            "받는 곳 / 입금 계좌 (선택)",
+            existing?.toAccount ?: "",
+            "예: 청년적금, 관리사무소"
+        )
+        box.addView(presetCard)
+
+        // 3. 템플릿 매칭 조건 카드 (다중 포함 단어 그룹 지원)
+        val matchCard = makeCard()
+        matchCard.addView(TextView(this).apply {
+            text = "3. 알림 · 이메일 자동 인식 조건 (템플릿 매칭)"
+            textSize = sp(13f)
+            setTextColor(labelColor)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(4))
+        })
+
+        val includeGroups = existing?.keyword
+            ?.split("|", "\n")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.toMutableList()
+            ?.takeIf { it.isNotEmpty() }
+            ?: mutableListOf("")
+
+        val includeEditRows = mutableListOf<EditText>()
+
+        val incHeaderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(4)
+                bottomMargin = dp(4)
+            }
+        }
+        incHeaderRow.addView(TextView(this).apply {
+            text = "포함 단어 (칸 안 쉼표=모두 포함 · 추가 칸=하나라도 일치)"
+            textSize = sp(11.5f)
+            setTextColor(secColor)
+            setTypeface(null, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(6)
+            }
+        })
+
+        val incRowsHost = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        fun syncIncludeGroups() {
+            for (i in includeGroups.indices) {
+                if (i < includeEditRows.size) {
+                    includeGroups[i] = includeEditRows[i].text.toString()
+                }
+            }
+        }
+
+        fun rebuildIncludeRows() {
+            incRowsHost.removeAllViews()
+            includeEditRows.clear()
+
+            includeGroups.forEachIndexed { idx, grpVal ->
+                val gCard = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = roundBg(subCardBg, 10)
+                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(6) }
+                }
+
+                val topBar = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(4) }
+                }
+                topBar.addView(TextView(this).apply {
+                    text = "포함 단어 ${idx + 1}"
+                    textSize = sp(11f)
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(labelColor)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                if (includeGroups.size > 1) {
+                    topBar.addView(TextView(this).apply {
+                        text = "삭제"
+                        textSize = sp(11f)
+                        setTypeface(null, Typeface.BOLD)
+                        setTextColor(Color.parseColor("#E56B6F"))
+                        setPadding(dp(8), dp(2), dp(2), dp(2))
+                        setOnClickListener {
+                            syncIncludeGroups()
+                            includeGroups.removeAt(idx)
+                            rebuildIncludeRows()
+                        }
+                    })
+                }
+                gCard.addView(topBar)
+
+                val gEdit = EditText(this).apply {
+                    setText(grpVal)
+                    hint = if (idx == 0) "예: 적금, 출금" else "예: 적금, 입금"
+                    textSize = sp(13.5f)
+                    styleDialogEditText(this, isDark)
+                }
+                gCard.addView(gEdit)
+
+                incRowsHost.addView(gCard)
+                includeEditRows.add(gEdit)
+            }
+        }
+
+        incHeaderRow.addView(makePillButton(isDark, "+ 포함 단어 추가", isActive = true) {
+            syncIncludeGroups()
+            includeGroups.add("")
+            rebuildIncludeRows()
+        })
+
+        matchCard.addView(incHeaderRow)
+        matchCard.addView(incRowsHost)
+        rebuildIncludeRows()
+
+        val excludeEdit = addField(
+            matchCard,
+            "제외 단어 (쉼표 구분 · 원문에서 지울 줄/단어, 선택)",
+            existing?.excludeWords ?: "",
+            "예: 잔액, 광고"
+        )
+        box.addView(matchCard)
 
         scroll.addView(box)
 
         AlertDialog.Builder(this, getDialogTheme(isDark))
-            .setTitle("고정 지출 수정")
+            .setTitle(if (existing == null) "정기 자동이체 · 고정 규칙 추가" else "정기 자동이체 · 고정 규칙 수정")
             .setView(scroll)
             .setPositiveButton("저장") { _, _ ->
+                syncIncludeGroups()
                 val title = titleEdit.text.toString().trim()
                 val startRaw = startDayEdit.text.toString().trim()
                 val endRaw = endDayEdit.text.toString().trim()
@@ -2542,13 +2738,40 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
                     else -> parseEndDayInput(endRaw)
                 }
                 val amt = amtEdit.text.toString().trim().toLongOrNull() ?: 0L
-                val kw = kwEdit.text.toString().trim().ifEmpty { title }
+                val combinedKw = includeGroups
+                    .map { g -> g.split(",").map { it.trim() }.filter { it.isNotEmpty() }.joinToString(", ") }
+                    .filter { it.isNotEmpty() }
+                    .joinToString(" | ")
+                    .ifEmpty { title }
+
+                val actionCode = if (typeSpinner.selectedItemPosition == 0) "trn" else "exp"
+                val selectedCat = catSpinner.selectedItem.toString()
 
                 if (title.isNotEmpty() && amt > 0L) {
-                    LedgerStorage.updateFixedExpense(this, item.id, title, startD, endD, amt, kw)
+                    val item = FixedExpenseItem(
+                        id = existing?.id ?: "",
+                        title = title,
+                        startDay = startD,
+                        endDay = endD,
+                        amount = amt,
+                        keyword = combinedKw,
+                        actionType = actionCode,
+                        category = selectedCat,
+                        merchant = merchantEdit.text.toString().trim(),
+                        fromAccount = fromAccEdit.text.toString().trim(),
+                        toAccount = toAccEdit.text.toString().trim(),
+                        excludeWords = excludeEdit.text.toString().trim(),
+                        amountMode = "FIXED"
+                    )
+                    if (existing == null) {
+                        LedgerStorage.addFixedExpense(this, item)
+                    } else {
+                        LedgerStorage.updateFixedExpense(this, item)
+                    }
                     refreshUI()
+                    Toast.makeText(this, "\"$title\" 규칙이 저장되었습니다.", Toast.LENGTH_SHORT).show()
                 } else {
-                    Toast.makeText(this, "항목 이름과 금액을 입력해 주세요.", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "규칙 이름과 예상 금액을 입력해 주세요.", Toast.LENGTH_SHORT).show()
                 }
             }
             .setNegativeButton("취소", null)
@@ -2802,8 +3025,9 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
 
             val applyRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.END}
-                            applyRow.addView(makePillButton(isDark, "바뀐 규칙 적용 (보류·무시함 + 기존 내역)") {
+                gravity = Gravity.END
+            }
+            applyRow.addView(makePillButton(isDark, "바뀐 규칙 적용 (보류·무시함 + 기존 내역)") {
                 val (promoted, ignored) = LedgerStorage.reprocessUnmatchedAlerts(this)
                 val restoredFromIgnored = reprocessIgnoredAlerts()
                 val deletedIgnored = deleteIgnoredExistingRecords()
@@ -3104,14 +3328,14 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
         tplHeaderRow.addView(makePillButton(isDark, "+ 규칙 추가") {
             YangsikDialog.show(this, null) { refreshUI() }
         })
-                    tplHeaderRow.addView(makePillButton(isDark, "가져오기") {
-                showImportTemplateDialog()
-            }.apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { leftMargin = dp(6) }
-            })
+        tplHeaderRow.addView(makePillButton(isDark, "가져오기") {
+            showImportTemplateDialog()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { leftMargin = dp(6) }
+        })
 
         groupCard.addView(tplHeaderRow)
 
@@ -3297,7 +3521,8 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
                 itemsJson = parsed.itemsJson,
                 imagePath = "",
                 auto = true,
-                customTimestamp = effectiveTs
+                customTimestamp = effectiveTs,
+                title = parsed.title
             )
             LedgerStorage.removeUnmatchedAlert(this, alert.id)
             dialogRef?.dismiss()
@@ -3375,7 +3600,8 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
                 itemsJson = parsed.itemsJson,
                 imagePath = "",
                 auto = true,
-                customTimestamp = effectiveTs
+                customTimestamp = effectiveTs,
+                title = parsed.title
             )
             LedgerStorage.removeIgnoredAlert(this, ign.id)
             dialogRef?.dismiss()
@@ -3735,24 +3961,24 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
                 setTypeface(null, Typeface.BOLD)
             })
 
-                 val recTitle = obj.optString("title", "").trim()
-        leftCol.addView(TextView(this).apply {
-            text = recTitle.ifEmpty { merchant }
-            setTextColor(entryColor)
-            textSize = sp(if (compact) 14f else 15.5f)
-            setTypeface(null, Typeface.BOLD)
-            setPadding(0, dp(2), 0, dp(2))
-        })
+            val recTitle = obj.optString("title", "").trim()
+            leftCol.addView(TextView(this).apply {
+                text = recTitle.ifEmpty { merchant }
+                setTextColor(entryColor)
+                textSize = sp(if (compact) 14f else 15.5f)
+                setTypeface(null, Typeface.BOLD)
+                setPadding(0, dp(2), 0, dp(2))
+            })
 
-        val subLine = buildString {
-            append(date)
-            if (recTitle.isNotEmpty() && merchant.isNotEmpty() && merchant != recTitle && !flowText.contains(merchant)) {
-                append(" · $merchant")
+            val subLine = buildString {
+                append(date)
+                if (recTitle.isNotEmpty() && merchant.isNotEmpty() && merchant != recTitle && !flowText.contains(merchant)) {
+                    append(" · $merchant")
+                }
+                if (flowText.isNotEmpty()) {
+                    append(" · $flowText")
+                }
             }
-            if (flowText.isNotEmpty()) {
-                append(" · $flowText")
-            }
-        }
 
             leftCol.addView(TextView(this).apply {
                 text = subLine
@@ -4300,12 +4526,12 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
                 styleDialogEditText(this, isDark)
             }
             container.addView(edit)
-                            return edit
-            }
+            return edit
+        }
 
-            val oldTitle = recordObj.optString("title", "")
-            val titleEdit = makeLabeledInput("제목", oldTitle)
-            val merchantEdit = makeLabeledInput("결제처", oldMerchant)
+        val oldTitle = recordObj.optString("title", "")
+        val titleEdit = makeLabeledInput("제목", oldTitle)
+        val merchantEdit = makeLabeledInput("결제처", oldMerchant)
 
         val fromEdit = makeLabeledInput("보낸 곳 / 결제수단", oldFrom)
         val toEdit = makeLabeledInput("받는 곳 / 결제처·계좌", oldTo)
@@ -4561,7 +4787,7 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
             } catch (_: Exception) {
             }
         }
-                if (requestCode == REQ_IMPORT_TEMPLATE_JSON) {
+        if (requestCode == REQ_IMPORT_TEMPLATE_JSON) {
             try {
                 val text = contentResolver.openInputStream(uri)
                     ?.bufferedReader()
@@ -4573,7 +4799,8 @@ val newRaw = parsed.cleanRawText.ifBlank { rawText }
             }
         }
     }
-                    private val REQ_IMPORT_TEMPLATE_JSON = 9101
+
+    private val REQ_IMPORT_TEMPLATE_JSON = 9101
 
     private fun showImportTemplateDialog() {
         val isDark = LedgerStorage.isDarkMode(this)
