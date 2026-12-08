@@ -656,7 +656,7 @@ object NotificationParser {
         } else {
             cleanedText
         }
-        val classificationSource = workingText
+        val classificationSource = cleanedText
 
         val itemCandidates = mutableListOf<ItemCandidate>()
         var itemLoopExecuted = false
@@ -1327,7 +1327,7 @@ object NotificationParser {
     }
 
     private fun splitTokens(raw: String): List<String> {
-        return raw.split(",", "\n", "|")
+        return raw.split(",", "\n")
             .map { it.trim() }
             .filter { it.isNotEmpty() }
     }
