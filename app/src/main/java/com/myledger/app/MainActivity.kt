@@ -23,6 +23,7 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.widget.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -106,10 +107,9 @@ class MainActivity : Activity() {
     private var unmatchedPage = 0
     private var ignoredPage = 0
 
-    private var lastAllScrollY = 0
-    private var lastAnalysisRightScrollY = 0
-    private var activeAllScrollView: ScrollView? = null
-    private var activeAnalysisRightScrollView: ScrollView? = null
+    private val savedScrollPositions = mutableMapOf<String, Int>()
+    private val activeScrollViews = mutableMapOf<String, ScrollView>()
+    private val pendingRestoreKeys = mutableSetOf<String>()
 
     private val pieIncludedCategories = linkedSetOf(
         "식비", "카페/간식", "쇼핑/생활", "교통/차량", "구독/통신", "의료/건강", "고정 지출", "기타"
@@ -518,8 +518,46 @@ class MainActivity : Activity() {
     }
 
     private fun captureScrollPositions() {
-        activeAllScrollView?.let { lastAllScrollY = it.scrollY }
-        activeAnalysisRightScrollView?.let { lastAnalysisRightScrollY = it.scrollY }
+        for ((key, sv) in activeScrollViews) {
+            if (!pendingRestoreKeys.contains(key)) {
+                savedScrollPositions[key] = sv.scrollY
+            }
+        }
+    }
+
+    private fun resetScrollPosition(key: String) {
+        savedScrollPositions[key] = 0
+        pendingRestoreKeys.remove(key)
+    }
+
+    private fun attachScrollMemory(key: String, scrollView: ScrollView) {
+        scrollView.descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
+        scrollView.isFocusableInTouchMode = true
+        activeScrollViews[key] = scrollView
+        val targetY = savedScrollPositions[key] ?: 0
+        if (targetY <= 0) return
+
+        pendingRestoreKeys.add(key)
+        scrollView.viewTreeObserver.addOnGlobalLayoutListener(object : ViewTreeObserver.OnGlobalLayoutListener {
+            override fun onGlobalLayout() {
+                if (scrollView.childCount > 0 && scrollView.height > 0) {
+                    val child = scrollView.getChildAt(0)
+                    if (child.height > 0) {
+                        scrollView.viewTreeObserver.removeOnGlobalLayoutListener(this)
+                        val maxScroll = (child.height - scrollView.height).coerceAtLeast(0)
+                        val clamped = targetY.coerceAtMost(maxScroll)
+                        scrollView.scrollTo(0, clamped)
+                        scrollView.post {
+                            if (scrollView.childCount > 0) {
+                                val max2 = (scrollView.getChildAt(0).height - scrollView.height).coerceAtLeast(0)
+                                scrollView.scrollTo(0, targetY.coerceAtMost(max2))
+                            }
+                            pendingRestoreKeys.remove(key)
+                        }
+                    }
+                }
+            }
+        })
     }
 
     private fun deleteIgnoredExistingRecords(): Int {
@@ -971,8 +1009,7 @@ class MainActivity : Activity() {
 
     private fun refreshUI() {
         captureScrollPositions()
-        activeAllScrollView = null
-        activeAnalysisRightScrollView = null
+        activeScrollViews.clear()
 
         val isDark = LedgerStorage.isDarkMode(this)
 
@@ -990,7 +1027,6 @@ class MainActivity : Activity() {
         when (currentTab) {
             "all" -> {
                 val scroll = ScrollView(this)
-                activeAllScrollView = scroll
                 val container = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     setPadding(dp(16), dp(10), dp(16), dp(24))
@@ -998,11 +1034,7 @@ class MainActivity : Activity() {
                 renderAllTab(isDark, container)
                 scroll.addView(container)
                 contentHost.addView(scroll)
-
-                val restoreY = lastAllScrollY
-                if (restoreY > 0) {
-                    scroll.post { scroll.scrollTo(0, restoreY) }
-                }
+                attachScrollMemory("all", scroll)
             }
             "accounts" -> {
                 val scroll = ScrollView(this)
@@ -1071,7 +1103,9 @@ class MainActivity : Activity() {
                 })
                 container.addView(subTabBar)
 
+                val accountsScrollKey: String
                 if (accountsSubTab == "auto") {
+                    accountsScrollKey = "accounts_auto"
                     renderAutoTransferAndFixedPanel(
                         isDark = isDark,
                         rightContent = container,
@@ -1091,6 +1125,7 @@ class MainActivity : Activity() {
                         LedgerStorage.getAccounts(this).firstOrNull { it.id == id }
                     }
                     if (activeAcc != null && isViewingAccountAutoTransfer) {
+                        accountsScrollKey = "accounts_acc_auto_${activeAcc.id}"
                         renderAutoTransferAndFixedPanel(
                             isDark = isDark,
                             rightContent = container,
@@ -1110,17 +1145,22 @@ class MainActivity : Activity() {
                         )
                     } else {
                         isViewingAccountAutoTransfer = false
+                        accountsScrollKey = if (activeAcc != null) "accounts_detail_${activeAcc.id}" else "accounts_list"
                         GyejwaScreen.render(
                             activity = this,
                             isDark = isDark,
                             container = container,
                             selectedAccountId = selectedAccountId,
                             onSelectAccount = { id ->
+                                if (id != null && id != selectedAccountId) {
+                                    resetScrollPosition("accounts_detail_$id")
+                                }
                                 selectedAccountId = id
                                 isViewingAccountAutoTransfer = false
                                 refreshUI()
                             },
                             onOpenAutoTransfer = { acc ->
+                                resetScrollPosition("accounts_acc_auto_${acc.id}")
                                 selectedAccountId = acc.id
                                 isViewingAccountAutoTransfer = true
                                 refreshUI()
@@ -1145,6 +1185,7 @@ class MainActivity : Activity() {
                 }
                 scroll.addView(container)
                 contentHost.addView(scroll)
+                attachScrollMemory(accountsScrollKey, scroll)
             }
             "cards" -> {
                 val scroll = ScrollView(this)
@@ -1159,12 +1200,16 @@ class MainActivity : Activity() {
                 val trnColor = if (isDark) Color.parseColor("#A78BFA") else Color.parseColor("#7C3AED")
                 val allBalMap = GyejwaScreen.computeAllAccountRecordBalances(this)
 
+                val cardsScrollKey = if (selectedCardId != null) "cards_detail_$selectedCardId" else "cards_list"
                 CardScreen.render(
                     activity = this,
                     isDark = isDark,
                     container = container,
                     selectedCardId = selectedCardId,
                     onSelectCard = { id ->
+                        if (id != null && id != selectedCardId) {
+                            resetScrollPosition("cards_detail_$id")
+                        }
                         selectedCardId = id
                         refreshUI()
                     },
@@ -1186,14 +1231,10 @@ class MainActivity : Activity() {
                 )
                 scroll.addView(container)
                 contentHost.addView(scroll)
+                attachScrollMemory(cardsScrollKey, scroll)
             }
             "analysis" -> {
                 renderCombinedAnalysisTab(isDark)
-                val rightScroll = activeAnalysisRightScrollView
-                val restoreY = lastAnalysisRightScrollY
-                if (rightScroll != null && restoreY > 0) {
-                    rightScroll.post { rightScroll.scrollTo(0, restoreY) }
-                }
             }
             "settings" -> {
                 val scroll = ScrollView(this)
@@ -1204,6 +1245,7 @@ class MainActivity : Activity() {
                 renderSettingsTab(isDark, container)
                 scroll.addView(container)
                 contentHost.addView(scroll)
+                attachScrollMemory("settings", scroll)
             }
         }
     }
@@ -1532,8 +1574,8 @@ class MainActivity : Activity() {
         presetRow.addView(makePresetBtn("전체", isAllTime) {
             filterStartMillis = null
             filterEndMillis = null
-            lastAllScrollY = 0
-            lastAnalysisRightScrollY = 0
+            resetScrollPosition("all")
+            resetScrollPosition("analysis_right")
             refreshUI()
         })
 
@@ -1544,8 +1586,8 @@ class MainActivity : Activity() {
             val d = cal.get(Calendar.DAY_OF_MONTH)
             filterStartMillis = startOfDay(y, m, d)
             filterEndMillis = endOfDay(y, m, d)
-            lastAllScrollY = 0
-            lastAnalysisRightScrollY = 0
+            resetScrollPosition("all")
+            resetScrollPosition("analysis_right")
             refreshUI()
         })
 
@@ -1556,8 +1598,8 @@ class MainActivity : Activity() {
             val lastDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
             filterStartMillis = startOfDay(y, m, 1)
             filterEndMillis = endOfDay(y, m, lastDay)
-            lastAllScrollY = 0
-            lastAnalysisRightScrollY = 0
+            resetScrollPosition("all")
+            resetScrollPosition("analysis_right")
             refreshUI()
         })
 
@@ -1566,8 +1608,8 @@ class MainActivity : Activity() {
             val startCal = Calendar.getInstance().apply { add(Calendar.DAY_OF_MONTH, -6) }
             filterStartMillis = startOfDay(startCal.get(Calendar.YEAR), startCal.get(Calendar.MONTH), startCal.get(Calendar.DAY_OF_MONTH))
             filterEndMillis = endOfDay(endCal.get(Calendar.YEAR), endCal.get(Calendar.MONTH), endCal.get(Calendar.DAY_OF_MONTH))
-            lastAllScrollY = 0
-            lastAnalysisRightScrollY = 0
+            resetScrollPosition("all")
+            resetScrollPosition("analysis_right")
             refreshUI()
         })
         card.addView(presetRow)
@@ -1607,6 +1649,8 @@ class MainActivity : Activity() {
                         if (filterEndMillis != null && filterEndMillis!! < chosenStart) {
                             filterEndMillis = endOfDay(y, m, d)
                         }
+                        resetScrollPosition("all")
+                        resetScrollPosition("analysis_right")
                         refreshUI()
                     },
                     initCal.get(Calendar.YEAR),
@@ -1645,6 +1689,8 @@ class MainActivity : Activity() {
                         if (filterStartMillis != null && filterStartMillis!! > chosenEnd) {
                             filterStartMillis = startOfDay(y, m, d)
                         }
+                        resetScrollPosition("all")
+                        resetScrollPosition("analysis_right")
                         refreshUI()
                     },
                     initCal.get(Calendar.YEAR),
@@ -1789,6 +1835,7 @@ class MainActivity : Activity() {
                 setOnClickListener {
                     currentQuery = ""
                     isSearchExpanded = false
+                    resetScrollPosition("all")
                     refreshUI()
                 }
             })
@@ -1852,6 +1899,7 @@ class MainActivity : Activity() {
                     if (q.isNotEmpty()) {
                         LedgerStorage.addSearchHistory(this@MainActivity, q)
                     }
+                    resetScrollPosition("all")
                     refreshUI()
                 }
             }
@@ -1891,6 +1939,7 @@ class MainActivity : Activity() {
                         ).apply { rightMargin = dp(5) }
                         setOnClickListener {
                             currentQuery = word
+                            resetScrollPosition("all")
                             refreshUI()
                         }
                     })
@@ -2026,7 +2075,7 @@ class MainActivity : Activity() {
                 ).apply { bottomMargin = dp(6) }
                 setOnClickListener {
                     selectedAnalysisCategory = cat
-                    lastAnalysisRightScrollY = 0
+                    resetScrollPosition("analysis_right")
                     refreshUI()
                 }
             }
@@ -2066,7 +2115,6 @@ class MainActivity : Activity() {
         val rightScroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
         }
-        activeAnalysisRightScrollView = rightScroll
 
         val rightContent = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2426,6 +2474,8 @@ class MainActivity : Activity() {
         rightScroll.addView(rightContent)
         splitRoot.addView(rightScroll)
         contentHost.addView(splitRoot)
+        attachScrollMemory("analysis_left", leftScroll)
+        attachScrollMemory("analysis_right", rightScroll)
     }
 
     private fun renderAutoTransferAndFixedPanel(
@@ -3137,6 +3187,7 @@ class MainActivity : Activity() {
     // ===== [MainActivity.kt 3/4 시작] =====
 
     private fun showFixedExpenseTemplateDialog(existing: FixedExpenseItem?, defaultAccount: AccountItem? = null) {
+        captureScrollPositions()
         val accounts = LedgerStorage.getAccounts(this)
         if (accounts.isEmpty()) {
             Toast.makeText(this, "먼저 [계좌 목록]에서 통장을 하나 이상 추가해 주세요.", Toast.LENGTH_LONG).show()
@@ -4428,6 +4479,7 @@ class MainActivity : Activity() {
         })
         tplHeaderRow.addView(tplTitleCol)
         tplHeaderRow.addView(makePillButton(isDark, "+ 규칙 추가") {
+            captureScrollPositions()
             YangsikDialog.show(this, null) { refreshUI() }
         })
         tplHeaderRow.addView(makePillButton(isDark, "가져오기") {
@@ -4477,6 +4529,7 @@ class MainActivity : Activity() {
                         ViewGroup.LayoutParams.WRAP_CONTENT
                     ).apply { bottomMargin = dp(6) }
                     setOnClickListener {
+                        captureScrollPositions()
                         YangsikDialog.show(this@MainActivity, tpl) { refreshUI() }
                     }
                 }
@@ -4592,6 +4645,7 @@ class MainActivity : Activity() {
     // ===== [MainActivity.kt 4/4 시작 · 마지막 조각] =====
 
     private fun showUnmatchedAlertActionDialog(alert: UnmatchedAlertItem) {
+        captureScrollPositions()
         val isDark = LedgerStorage.isDarkMode(this)
         val labelColor = if (isDark) Color.parseColor("#E5E7EB") else Color.parseColor("#374151")
 
@@ -4673,6 +4727,7 @@ class MainActivity : Activity() {
     }
 
     private fun showIgnoredAlertActionDialog(ign: IgnoredAlertItem) {
+        captureScrollPositions()
         val isDark = LedgerStorage.isDarkMode(this)
         val labelColor = if (isDark) Color.parseColor("#E5E7EB") else Color.parseColor("#374151")
 
@@ -4753,6 +4808,7 @@ class MainActivity : Activity() {
     }
 
     private fun showRuleDialog(existing: AutoRule?) {
+        captureScrollPositions()
         val isDark = LedgerStorage.isDarkMode(this)
         val labelColor = if (isDark) Color.parseColor("#E5E7EB") else Color.parseColor("#374151")
 
@@ -5184,6 +5240,7 @@ class MainActivity : Activity() {
     }
 
     private fun showManualAddDialog() {
+        captureScrollPositions()
         val isDark = LedgerStorage.isDarkMode(this)
         val labelColor = if (isDark) Color.parseColor("#E5E7EB") else Color.parseColor("#374151")
         val accounts = LedgerStorage.getAccounts(this)
@@ -5452,6 +5509,7 @@ class MainActivity : Activity() {
     }
 
     private fun showEmailConfigDialog() {
+        captureScrollPositions()
         val isDark = LedgerStorage.isDarkMode(this)
         val descColor = if (isDark) Color.parseColor("#E5E7EB") else Color.parseColor("#374151")
         val labelColor = if (isDark) Color.parseColor("#F5F5F7") else Color.parseColor("#111827")
@@ -6145,6 +6203,7 @@ class MainActivity : Activity() {
     }
 
     private fun showImportTemplateDialog() {
+        captureScrollPositions()
         val isDark = LedgerStorage.isDarkMode(this)
         val edit = EditText(this).apply {
             hint = "여기에 템플릿 JSON 코드를 붙여넣거나 아래에서 파일을 선택하세요."
