@@ -25,10 +25,11 @@ data class ParserTemplate(
     val itemNameIgnoreWords: String = "",
     val actionType: String,
     val category: String,
+    val isPendingPayment: Boolean = false,
     val multiItemEnabled: Boolean = true,
     val multiItemBlockEnd: String = "판매자",
     val excludeExtractedItems: Boolean = true,
-    val extractionOrder: String = "ITEMS,ITEM_AMOUNT,ITEM_QUANTITY,AMOUNT,QUANTITY,TIME,TITLE,MERCHANT,FROM_ACCOUNT,TO_ACCOUNT",
+    val extractionOrder: String = "ITEMS,ITEM_AMOUNT,ITEM_QUANTITY,AMOUNT,QUANTITY,TIME,TITLE,MERCHANT,FROM_ACCOUNT,PAYMENT_METHOD,TO_ACCOUNT",
     val titleMode: String = "AUTO",
     val titleValue: String = "",
     val titleStart: String = "",
@@ -41,6 +42,10 @@ data class ParserTemplate(
     val fromAccountValue: String = "",
     val fromAccountStart: String = "",
     val fromAccountEnd: String = "",
+    val paymentMethodMode: String = "AUTO",
+    val paymentMethodValue: String = "",
+    val paymentMethodStart: String = "",
+    val paymentMethodEnd: String = "",
     val toAccountMode: String = "AUTO",
     val toAccountValue: String = "",
     val toAccountStart: String = "",
@@ -96,6 +101,16 @@ data class AccountItem(
     val autoTransferNote: String
 )
 
+data class CardItem(
+    val id: String,
+    val name: String,
+    val issuer: String,
+    val cardType: String = "credit",
+    val paymentDay: Int = 14,
+    val linkedAccountId: String = "",
+    val keywords: String = ""
+)
+
 data class AccountFlowSummary(
     val balance: Long,
     val inflow: Long,
@@ -130,6 +145,7 @@ object LedgerStorage {
     private const val KEY_UNMATCHED_ALERTS = "unmatched_alerts_json"
     private const val KEY_IGNORED_ALERTS = "ignored_alerts_json"
     private const val KEY_ACCOUNTS = "accounts_json"
+    private const val KEY_CARDS = "cards_json"
     private const val KEY_FIXED_EXPENSES = "fixed_expenses_json"
     private const val KEY_EMAIL_PROVIDER = "email_provider"
     private const val KEY_EMAIL_ADDRESS = "email_address"
@@ -159,7 +175,7 @@ object LedgerStorage {
         if (raw == null) {
             val defaults = listOf(
                 AutoRule("default_ignore_ad", "", "광고", "ignore", "기타"),
-                AutoRule("default_transfer_lee", "이정현", "", "transfer", "이체/계좌이동"),
+                AutoRule("default_transfer_lee", "이정현", "", "transfer", "고정 지출"),
                 AutoRule("default_pass_pay", "결제", "", "pass", "기타")
             )
             saveAutoRules(context, defaults)
@@ -270,12 +286,13 @@ object LedgerStorage {
                         itemNameIgnoreWords = obj.optString("itemNameIgnoreWords", ""),
                         actionType = obj.optString("actionType", "exp"),
                         category = obj.optString("category", "기타"),
+                        isPendingPayment = obj.optBoolean("isPendingPayment", false),
                         multiItemEnabled = obj.optBoolean("multiItemEnabled", true),
                         multiItemBlockEnd = obj.optString("multiItemBlockEnd", ""),
                         excludeExtractedItems = obj.optBoolean("excludeExtractedItems", true),
                         extractionOrder = obj.optString(
                             "extractionOrder",
-                            "ITEMS,ITEM_AMOUNT,ITEM_QUANTITY,AMOUNT,QUANTITY,TIME,TITLE,MERCHANT,FROM_ACCOUNT,TO_ACCOUNT"
+                            "ITEMS,ITEM_AMOUNT,ITEM_QUANTITY,AMOUNT,QUANTITY,TIME,TITLE,MERCHANT,FROM_ACCOUNT,PAYMENT_METHOD,TO_ACCOUNT"
                         ),
                         titleMode = obj.optString("titleMode", "AUTO"),
                         titleValue = obj.optString("titleValue", ""),
@@ -289,6 +306,10 @@ object LedgerStorage {
                         fromAccountValue = obj.optString("fromAccountValue", ""),
                         fromAccountStart = obj.optString("fromAccountStart", ""),
                         fromAccountEnd = obj.optString("fromAccountEnd", ""),
+                        paymentMethodMode = obj.optString("paymentMethodMode", "AUTO"),
+                        paymentMethodValue = obj.optString("paymentMethodValue", ""),
+                        paymentMethodStart = obj.optString("paymentMethodStart", ""),
+                        paymentMethodEnd = obj.optString("paymentMethodEnd", ""),
                         toAccountMode = obj.optString("toAccountMode", "AUTO"),
                         toAccountValue = obj.optString("toAccountValue", ""),
                         toAccountStart = obj.optString("toAccountStart", ""),
@@ -339,6 +360,7 @@ object LedgerStorage {
                     put("itemNameIgnoreWords", t.itemNameIgnoreWords)
                     put("actionType", t.actionType)
                     put("category", t.category)
+                    put("isPendingPayment", t.isPendingPayment)
                     put("multiItemEnabled", t.multiItemEnabled)
                     put("multiItemBlockEnd", t.multiItemBlockEnd)
                     put("excludeExtractedItems", t.excludeExtractedItems)
@@ -355,6 +377,10 @@ object LedgerStorage {
                     put("fromAccountValue", t.fromAccountValue)
                     put("fromAccountStart", t.fromAccountStart)
                     put("fromAccountEnd", t.fromAccountEnd)
+                    put("paymentMethodMode", t.paymentMethodMode)
+                    put("paymentMethodValue", t.paymentMethodValue)
+                    put("paymentMethodStart", t.paymentMethodStart)
+                    put("paymentMethodEnd", t.paymentMethodEnd)
                     put("toAccountMode", t.toAccountMode)
                     put("toAccountValue", t.toAccountValue)
                     put("toAccountStart", t.toAccountStart)
@@ -583,7 +609,9 @@ object LedgerStorage {
                             itemsJson = parsed.itemsJson,
                             imagePath = "",
                             auto = true,
-                            customTimestamp = effectiveTs
+                            customTimestamp = effectiveTs,
+                            paymentMethod = parsed.paymentMethod,
+                            isPending = parsed.isPending
                         )
                         promoted += 1
                     } else {
@@ -693,7 +721,106 @@ object LedgerStorage {
         saveAccounts(context, list)
     }
 
-    private fun matchesWildcardToken(haystack: String, rawToken: String): Boolean {
+    fun getCards(context: Context): List<CardItem> {
+        val raw = prefs(context).getString(KEY_CARDS, "[]") ?: "[]"
+        return try {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<CardItem>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                list.add(
+                    CardItem(
+                        id = obj.optString("id", "card_$i"),
+                        name = obj.optString("name", "카드"),
+                        issuer = obj.optString("issuer", ""),
+                        cardType = obj.optString("cardType", "credit"),
+                        paymentDay = obj.optInt("paymentDay", 14),
+                        linkedAccountId = obj.optString("linkedAccountId", ""),
+                        keywords = obj.optString("keywords", "")
+                    )
+                )
+            }
+            list
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun saveCards(context: Context, list: List<CardItem>) {
+        val arr = JSONArray()
+        for (c in list) {
+            arr.put(
+                JSONObject().apply {
+                    put("id", c.id)
+                    put("name", c.name)
+                    put("issuer", c.issuer)
+                    put("cardType", c.cardType)
+                    put("paymentDay", c.paymentDay)
+                    put("linkedAccountId", c.linkedAccountId)
+                    put("keywords", c.keywords)
+                }
+            )
+        }
+        prefs(context).edit().putString(KEY_CARDS, arr.toString()).apply()
+    }
+
+    fun addCard(
+        context: Context,
+        name: String,
+        issuer: String,
+        cardType: String,
+        paymentDay: Int,
+        linkedAccountId: String,
+        keywords: String
+    ) {
+        val list = getCards(context).toMutableList()
+        list.add(
+            CardItem(
+                id = "card_${System.currentTimeMillis()}",
+                name = name.trim(),
+                issuer = issuer.trim(),
+                cardType = cardType.ifBlank { "credit" },
+                paymentDay = paymentDay,
+                linkedAccountId = linkedAccountId.trim(),
+                keywords = keywords.trim().ifEmpty { name.trim() }
+            )
+        )
+        saveCards(context, list)
+    }
+
+    fun updateCard(
+        context: Context,
+        id: String,
+        name: String,
+        issuer: String,
+        cardType: String,
+        paymentDay: Int,
+        linkedAccountId: String,
+        keywords: String
+    ) {
+        val list = getCards(context).map {
+            if (it.id == id) {
+                it.copy(
+                    name = name.trim(),
+                    issuer = issuer.trim(),
+                    cardType = cardType.ifBlank { "credit" },
+                    paymentDay = paymentDay,
+                    linkedAccountId = linkedAccountId.trim(),
+                    keywords = keywords.trim().ifEmpty { name.trim() }
+                )
+            } else {
+                it
+            }
+        }
+        saveCards(context, list)
+    }
+
+    fun removeCard(context: Context, id: String) {
+        val list = getCards(context).filterNot { it.id == id }
+        saveCards(context, list)
+    }
+
+    fun matchesWildcardToken(haystack: String, rawToken: String): Boolean {
         val token = rawToken.trim().lowercase(Locale.KOREA)
         if (token.isEmpty()) return false
         if (!token.contains("*")) {
@@ -717,6 +844,7 @@ object LedgerStorage {
             .filter { it.isNotEmpty() }
             .distinct()
 
+        val linkedCards = getCards(context).filter { it.linkedAccountId == account.id }
         val records = getRecords(context)
         var inflow = 0L
         var outflow = 0L
@@ -729,6 +857,7 @@ object LedgerStorage {
             val merchant = obj.optString("merchant", obj.optString("desc", ""))
             val fromAcc = obj.optString("fromAccount", "")
             val toAcc = obj.optString("toAccount", "")
+            val payMethod = obj.optString("paymentMethod", "")
             val raw = obj.optString("raw", "")
 
             val fromHay = "$fromAcc $raw".lowercase(Locale.KOREA)
@@ -738,10 +867,17 @@ object LedgerStorage {
             val isFromMatch = kwList.any { matchesWildcardToken(fromHay, it) }
             val isToMatch = kwList.any { matchesWildcardToken(toHay, it) }
             val isAnyMatch = kwList.any { matchesWildcardToken(anyHay, it) }
+            val isCardLinkedMatch = linkedCards.any { card ->
+                CardScreen.isRecordMatchedToCard(obj, card)
+            }
 
-            if (!isFromMatch && !isToMatch && !isAnyMatch) continue
+            if (!isFromMatch && !isToMatch && !isAnyMatch && !isCardLinkedMatch) continue
 
             matched.add(obj)
+
+            val isPending = obj.optBoolean("isPending", false)
+            val isCardSettled = obj.optBoolean("cardSettled", false)
+            if (isPending || isCardSettled) continue
 
             when (type) {
                 "inc" -> inflow += amount
@@ -761,6 +897,8 @@ object LedgerStorage {
                         } else if (directTo && !directFrom) {
                             inflow += amount
                         }
+                    } else if (payMethod.isNotEmpty() && isCardLinkedMatch) {
+                        outflow += amount
                     }
                 }
             }
@@ -796,7 +934,10 @@ object LedgerStorage {
                 val sDay = if (obj.has("startDay")) obj.optInt("startDay", legacyDay) else legacyDay
                 val eDay = if (obj.has("endDay")) obj.optInt("endDay", sDay) else sDay
                 val actionType = obj.optString("actionType", "exp")
-                val defaultCat = if (actionType == "trn") "이체/계좌이동" else "고정 지출"
+                val defaultCat = when (actionType) {
+                    "inc" -> "수입"
+                    else -> "고정 지출"
+                }
                 list.add(
                     FixedExpenseItem(
                         id = obj.optString("id", "fe_$i"),
@@ -850,7 +991,7 @@ object LedgerStorage {
         val list = getFixedExpenses(context).toMutableList()
         val newId = if (item.id.isBlank()) "fe_${System.currentTimeMillis()}" else item.id
         val cleanTitle = item.title.trim()
-        val defaultCat = if (item.actionType == "trn") "이체/계좌이동" else "고정 지출"
+        val defaultCat = if (item.actionType == "inc") "수입" else "고정 지출"
         list.add(
             item.copy(
                 id = newId,
@@ -889,7 +1030,7 @@ object LedgerStorage {
 
     fun updateFixedExpense(context: Context, item: FixedExpenseItem) {
         val cleanTitle = item.title.trim()
-        val defaultCat = if (item.actionType == "trn") "이체/계좌이동" else "고정 지출"
+        val defaultCat = if (item.actionType == "inc") "수입" else "고정 지출"
         val list = getFixedExpenses(context).map {
             if (it.id == item.id) {
                 item.copy(
@@ -1028,8 +1169,21 @@ object LedgerStorage {
         imagePath: String = "",
         auto: Boolean,
         customTimestamp: Long? = null,
-        title: String = ""
+        title: String = "",
+        paymentMethod: String = "",
+        isPending: Boolean = false,
+        cardSettled: Boolean = false
     ) {
+        var resolvedPayMethod = paymentMethod.trim()
+        var resolvedPending = isPending
+        if (auto && resolvedPayMethod.isEmpty() && !resolvedPending && raw.isNotBlank()) {
+            val cached = NotificationParser.peekParsedMeta(raw)
+            if (cached != null) {
+                resolvedPayMethod = cached.first
+                resolvedPending = cached.second
+            }
+        }
+
         val ts = customTimestamp ?: System.currentTimeMillis()
         val dateStr = SimpleDateFormat("MM/dd HH:mm", Locale.KOREA).format(Date(ts))
         val records = getRecords(context)
@@ -1072,6 +1226,7 @@ object LedgerStorage {
             put("merchant", merchant)
             put("desc", merchant)
             put("fromAccount", fromAccount)
+            put("paymentMethod", resolvedPayMethod)
             put("toAccount", toAccount)
             put("balanceInfo", balanceInfo)
             put("item", item)
@@ -1083,6 +1238,8 @@ object LedgerStorage {
             put("date", dateStr)
             put("timestamp", ts)
             put("auto", auto)
+            put("isPending", resolvedPending)
+            put("cardSettled", cardSettled)
         }
 
         val updated = JSONArray()
@@ -1105,7 +1262,10 @@ object LedgerStorage {
         amount: Long,
         dateStr: String,
         timestamp: Long,
-        title: String = ""
+        title: String = "",
+        paymentMethod: String = "",
+        isPending: Boolean = false,
+        cardSettled: Boolean = false
     ) {
         val records = getRecords(context)
         val newObj = JSONObject().apply {
@@ -1116,6 +1276,7 @@ object LedgerStorage {
             put("merchant", merchant)
             put("desc", merchant)
             put("fromAccount", fromAccount)
+            put("paymentMethod", paymentMethod.trim())
             put("toAccount", toAccount)
             put("balanceInfo", "")
             put("item", item)
@@ -1127,6 +1288,8 @@ object LedgerStorage {
             put("date", dateStr)
             put("timestamp", timestamp)
             put("auto", false)
+            put("isPending", isPending)
+            put("cardSettled", cardSettled)
         }
         val updated = JSONArray()
         updated.put(newObj)
@@ -1152,7 +1315,10 @@ object LedgerStorage {
         dateStr: String? = null,
         timestamp: Long? = null,
         itemsJson: String? = null,
-        title: String? = null
+        title: String? = null,
+        paymentMethod: String? = null,
+        isPending: Boolean? = null,
+        cardSettled: Boolean? = null
     ) {
         val records = getRecords(context)
         for (i in 0 until records.length()) {
@@ -1164,6 +1330,7 @@ object LedgerStorage {
                 obj.put("merchant", merchant)
                 obj.put("desc", merchant)
                 obj.put("fromAccount", fromAccount)
+                if (paymentMethod != null) obj.put("paymentMethod", paymentMethod.trim())
                 obj.put("toAccount", toAccount)
                 obj.put("item", item)
                 obj.put("quantity", quantity)
@@ -1173,10 +1340,36 @@ object LedgerStorage {
                 if (dateStr != null) obj.put("date", dateStr)
                 if (timestamp != null) obj.put("timestamp", timestamp)
                 if (itemsJson != null) obj.put("itemsJson", itemsJson)
+                if (isPending != null) obj.put("isPending", isPending)
+                if (cardSettled != null) obj.put("cardSettled", cardSettled)
                 break
             }
         }
         saveRecords(context, records)
+    }
+
+    fun setRecordsPendingState(
+        context: Context,
+        recordIds: Set<String>,
+        isPending: Boolean,
+        cardSettled: Boolean
+    ): Int {
+        if (recordIds.isEmpty()) return 0
+        val records = getRecords(context)
+        var changed = 0
+        for (i in 0 until records.length()) {
+            val obj = records.optJSONObject(i) ?: continue
+            val id = obj.optString("id", "").trim()
+            if (recordIds.contains(id)) {
+                obj.put("isPending", isPending)
+                obj.put("cardSettled", cardSettled)
+                changed += 1
+            }
+        }
+        if (changed > 0) {
+            saveRecords(context, records)
+        }
+        return changed
     }
 
     fun deleteRecordById(context: Context, id: String) {
