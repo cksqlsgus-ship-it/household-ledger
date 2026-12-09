@@ -20,7 +20,10 @@ data class FixedRuleMeta(
     val cycle: String = "MONTHLY",
     val payMonth: Int = 1,
     val payHour: Int = 9,
-    val payMinute: Int = 0
+    val payMinute: Int = 0,
+    val preBillKeyword: String = "",
+    val expectedAmount: Long = 0L,
+    val expectedYm: String = ""
 )
 
 object FixedRuleMetaStore {
@@ -50,6 +53,11 @@ object FixedRuleMetaStore {
         }
     }
 
+    fun currentYearMonth(): String {
+        val cal = Calendar.getInstance()
+        return String.format(Locale.KOREA, "%04d-%02d", cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1)
+    }
+
     fun getMeta(context: Context, ruleId: String): FixedRuleMeta {
         if (ruleId.isBlank()) return FixedRuleMeta()
         val map = loadMap(context)
@@ -59,12 +67,18 @@ object FixedRuleMetaStore {
         val payMonth = obj.optInt("payMonth", 1).coerceIn(1, 12)
         val payHour = obj.optInt("payHour", 9).coerceIn(0, 23)
         val payMinute = obj.optInt("payMinute", 0).coerceIn(0, 59)
+        val preBillKeyword = obj.optString("preBillKeyword", "").trim()
+        val expectedAmount = obj.optLong("expectedAmount", 0L).coerceAtLeast(0L)
+        val expectedYm = obj.optString("expectedYm", "").trim()
         return FixedRuleMeta(
             enabled = enabled,
             cycle = cycle,
             payMonth = payMonth,
             payHour = payHour,
-            payMinute = payMinute
+            payMinute = payMinute,
+            preBillKeyword = preBillKeyword,
+            expectedAmount = expectedAmount,
+            expectedYm = expectedYm
         )
     }
 
@@ -77,9 +91,18 @@ object FixedRuleMetaStore {
             put("payMonth", meta.payMonth.coerceIn(1, 12))
             put("payHour", meta.payHour.coerceIn(0, 23))
             put("payMinute", meta.payMinute.coerceIn(0, 59))
+            put("preBillKeyword", meta.preBillKeyword.trim())
+            put("expectedAmount", meta.expectedAmount.coerceAtLeast(0L))
+            put("expectedYm", meta.expectedYm.trim())
         }
         map.put(ruleId, obj)
         saveMap(context, map)
+    }
+
+    fun updateExpectedAmount(context: Context, ruleId: String, amount: Long, ym: String = currentYearMonth()) {
+        if (ruleId.isBlank() || amount <= 0L) return
+        val cur = getMeta(context, ruleId)
+        saveMeta(context, ruleId, cur.copy(expectedAmount = amount, expectedYm = ym))
     }
 
     fun setEnabled(context: Context, ruleId: String, enabled: Boolean) {
@@ -112,7 +135,9 @@ data class ParsedEntry(
     val cleanRawText: String,
     val itemsJson: String = "[]",
     val parsedTimestamp: Long? = null,
-    val parsedDateLabel: String = ""
+    val parsedDateLabel: String = "",
+    val paymentMethod: String = "",
+    val isPending: Boolean = false
 )
 
 data class TemplatePreviewResult(
@@ -146,8 +171,31 @@ object NotificationParser {
         "TITLE",
         "MERCHANT",
         "FROM_ACCOUNT",
+        "PAYMENT_METHOD",
         "TO_ACCOUNT"
     )
+
+    private val recentParsedMeta = linkedMapOf<String, Pair<String, Boolean>>()
+
+    private fun recordParsedMeta(raw: String, paymentMethod: String, isPending: Boolean) {
+        val key = raw.trim()
+        if (key.isEmpty()) return
+        synchronized(recentParsedMeta) {
+            if (recentParsedMeta.size > 120) {
+                val firstKey = recentParsedMeta.keys.firstOrNull()
+                if (firstKey != null) recentParsedMeta.remove(firstKey)
+            }
+            recentParsedMeta[key] = paymentMethod.trim() to isPending
+        }
+    }
+
+    fun peekParsedMeta(raw: String): Pair<String, Boolean>? {
+        val key = raw.trim()
+        if (key.isEmpty()) return null
+        synchronized(recentParsedMeta) {
+            return recentParsedMeta[key]
+        }
+    }
 
     fun normalizeCategory(raw: String): String {
         val trimmed = raw.trim()
@@ -228,9 +276,42 @@ object NotificationParser {
         }
     }
 
-    fun evaluateFilterDecision(context: Context, text: String): FilterDecision {
+    private fun matchesPreBillNotice(context: Context, text: String, updateExpected: Boolean): FixedExpenseItem? {
+        if (text.isBlank()) return null
+        val lowerText = text.lowercase(Locale.KOREA)
+        val activeFixedList = LedgerStorage.getFixedExpenses(context).filter {
+            FixedRuleMetaStore.getMeta(context, it.id).enabled
+        }
+        for (fe in activeFixedList) {
+            val meta = FixedRuleMetaStore.getMeta(context, fe.id)
+            if (meta.preBillKeyword.isBlank()) continue
+            val groups = splitIncludeWordGroups(meta.preBillKeyword)
+            if (groups.isEmpty()) continue
+            val matched = groups.any { grp -> grp.all { tok -> lowerText.contains(tok.lowercase(Locale.KOREA)) } }
+            if (matched) {
+                val cleaned = removeExcludedLines(text, fe.excludeWords)
+                val amt = extractFirstNumber(cleaned)
+                if (updateExpected && amt > 0L) {
+                    FixedRuleMetaStore.updateExpectedAmount(context, fe.id, amt)
+                }
+                return fe
+            }
+        }
+        return null
+    }
+
+    fun evaluateFilterDecision(context: Context, text: String, allowPreBillUpdate: Boolean = true): FilterDecision {
         val lower = text.lowercase(Locale.KOREA)
         if (lower.isBlank()) return FilterDecision.IGNORE
+
+        val activeFixedList = LedgerStorage.getFixedExpenses(context).filter {
+            FixedRuleMetaStore.getMeta(context, it.id).enabled
+        }
+        val matchedPreBill = matchesPreBillNotice(context, text, allowPreBillUpdate)
+        val matchedExecFixed = findMatchingFixedExpense(activeFixedList, text)
+        if (matchedPreBill != null && matchedExecFixed == null) {
+            return FilterDecision.IGNORE
+        }
 
         val rules = LedgerStorage.getAutoRules(context)
 
@@ -266,10 +347,7 @@ object NotificationParser {
             }
         }
 
-        val activeFixedList = LedgerStorage.getFixedExpenses(context).filter {
-            FixedRuleMetaStore.getMeta(context, it.id).enabled
-        }
-        if (findMatchingFixedExpense(activeFixedList, text) != null) {
+        if (matchedExecFixed != null) {
             return FilterDecision.PASS
         }
 
@@ -277,12 +355,21 @@ object NotificationParser {
     }
 
     private fun applyFixedRuleToParsedEntry(base: ParsedEntry, fixed: FixedExpenseItem): ParsedEntry {
-        val resolvedType = if (fixed.actionType == "trn") "trn" else "exp"
-        val resolvedCategory = normalizeCategory(fixed.category.ifBlank { "고정 지출" })
+        val resolvedType = when (fixed.actionType) {
+            "inc" -> "inc"
+            "trn" -> "trn"
+            else -> "exp"
+        }
+        val defaultCat = if (resolvedType == "inc") "수입" else "고정 지출"
+        val resolvedCategory = normalizeCategory(fixed.category.ifBlank { defaultCat })
         val resolvedTitle = fixed.title.ifBlank { base.title }
         val resolvedMerchant = fixed.merchant.ifBlank { base.merchant.ifBlank { fixed.title } }
         val resolvedFrom = base.fromAccount.ifBlank { fixed.fromAccount }
-        val resolvedTo = base.toAccount.ifBlank { fixed.toAccount }
+        val resolvedTo = if (resolvedType == "inc") {
+            base.toAccount.ifBlank { fixed.toAccount.ifBlank { fixed.fromAccount } }
+        } else {
+            base.toAccount.ifBlank { fixed.toAccount }
+        }
         val finalAmount = if (base.amount > 0L) base.amount else fixed.amount
 
         val nf = NumberFormat.getNumberInstance(Locale.KOREA)
@@ -388,17 +475,26 @@ object NotificationParser {
                 fallbackMerchant = fallbackMerchant,
                 classifyRule = classifyRule
             )
-            return if (matchedFixed != null) {
+            val finalEntry = if (matchedFixed != null) {
                 applyFixedRuleToParsedEntry(exec.parsed, matchedFixed)
             } else {
                 exec.parsed
             }
+            if (finalEntry.shouldSave) {
+                recordParsedMeta(finalEntry.cleanRawText, finalEntry.paymentMethod, finalEntry.isPending)
+            }
+            return finalEntry
         }
 
         if (matchedFixed != null) {
             val fixedCleaned = removeExcludedLines(rawCombined, matchedFixed.excludeWords)
-            val resolvedType = if (matchedFixed.actionType == "trn") "trn" else "exp"
-            val resolvedCategory = normalizeCategory(matchedFixed.category.ifBlank { "고정 지출" })
+            val resolvedType = when (matchedFixed.actionType) {
+                "inc" -> "inc"
+                "trn" -> "trn"
+                else -> "exp"
+            }
+            val defaultCat = if (resolvedType == "inc") "수입" else "고정 지출"
+            val resolvedCategory = normalizeCategory(matchedFixed.category.ifBlank { defaultCat })
             val resolvedTitle = matchedFixed.title.ifBlank { cleanInputTitle }
             val resolvedMerchant = matchedFixed.merchant.ifBlank {
                 matchedFixed.title.ifBlank { fallbackMerchant }
@@ -419,15 +515,20 @@ object NotificationParser {
                 )
             }
             val itemSummary = "• [$resolvedCategory] $itemTitle (1건) : ${nf.format(finalAmount)}원"
+            val toAcc = if (resolvedType == "inc") {
+                matchedFixed.toAccount.ifBlank { matchedFixed.fromAccount }
+            } else {
+                matchedFixed.toAccount
+            }
 
-            return ParsedEntry(
+            val entry = ParsedEntry(
                 shouldSave = (finalAmount > 0L),
                 type = resolvedType,
                 category = resolvedCategory,
                 title = resolvedTitle,
                 merchant = resolvedMerchant,
                 fromAccount = matchedFixed.fromAccount,
-                toAccount = matchedFixed.toAccount,
+                toAccount = toAcc,
                 balanceInfo = "",
                 itemSummary = itemSummary,
                 totalQuantity = "1건",
@@ -435,12 +536,16 @@ object NotificationParser {
                 cleanRawText = rawCombined,
                 itemsJson = itemsArr.toString()
             )
+            if (entry.shouldSave) {
+                recordParsedMeta(entry.cleanRawText, entry.paymentMethod, entry.isPending)
+            }
+            return entry
         }
 
         val amount = extractFirstNumber(cleanedText)
         val (resolvedType, resolvedCategory) = applyRuleOverride("exp", "기타", classifyRule)
 
-        return ParsedEntry(
+        val fallbackEntry = ParsedEntry(
             shouldSave = (decision == FilterDecision.PASS && amount > 0L),
             type = resolvedType,
             category = resolvedCategory,
@@ -454,6 +559,10 @@ object NotificationParser {
             amount = amount,
             cleanRawText = rawCombined
         )
+        if (fallbackEntry.shouldSave) {
+            recordParsedMeta(fallbackEntry.cleanRawText, fallbackEntry.paymentMethod, fallbackEntry.isPending)
+        }
+        return fallbackEntry
     }
 
     fun previewTemplate(context: Context, template: ParserTemplate, sampleText: String): TemplatePreviewResult {
@@ -480,7 +589,9 @@ object NotificationParser {
                     totalQuantity = "",
                     amount = 0L,
                     cleanRawText = "",
-                    itemsJson = "[]"
+                    itemsJson = "[]",
+                    paymentMethod = "",
+                    isPending = template.isPendingPayment
                 )
             )
         }
@@ -500,6 +611,94 @@ object NotificationParser {
             fallbackMerchant = fallbackMerchant,
             classifyRule = classifyRule
         )
+    }
+
+    private fun resolveSelectedAccountName(context: Context, rawValue: String): String {
+        val clean = rawValue.trim()
+        if (clean.isEmpty()) return ""
+        val accounts = LedgerStorage.getAccounts(context)
+        val byId = accounts.firstOrNull { it.id == clean }
+        if (byId != null) {
+            return if (byId.institution.isNotBlank() && !byId.name.contains(byId.institution)) {
+                "${byId.name} (${byId.institution})"
+            } else {
+                byId.name
+            }
+        }
+        return clean
+    }
+
+    private fun resolveSelectedCard(context: Context, rawValue: String): CardItem? {
+        val clean = rawValue.trim()
+        if (clean.isEmpty()) return null
+        val cards = LedgerStorage.getCards(context)
+        return cards.firstOrNull { it.id == clean }
+            ?: cards.firstOrNull { it.name.equals(clean, ignoreCase = true) }
+    }
+
+    private fun extractAccountFieldValue(
+        context: Context,
+        source: String,
+        mode: String,
+        value: String,
+        startMarker: String,
+        endMarker: String,
+        fullSourceFallback: String
+    ): String {
+        val cleanMode = mode.trim().uppercase(Locale.KOREA)
+        if (cleanMode == "ACCOUNT_SELECT") {
+            return resolveSelectedAccountName(context, value)
+        }
+        return extractTextField(
+            source = source,
+            mode = mode,
+            fixedOrSingle = value,
+            startMarker = startMarker,
+            endMarker = endMarker,
+            fallback = "",
+            fullSourceFallback = fullSourceFallback,
+            stripAmountsIfRange = false
+        )
+    }
+
+    private fun extractPaymentMethodFieldValue(
+        context: Context,
+        source: String,
+        mode: String,
+        value: String,
+        startMarker: String,
+        endMarker: String,
+        fullSourceFallback: String
+    ): Pair<String, CardItem?> {
+        val cleanMode = mode.trim().uppercase(Locale.KOREA)
+        if (cleanMode == "CARD_SELECT") {
+            val card = resolveSelectedCard(context, value)
+            val name = card?.name ?: value.trim()
+            return name to card
+        }
+        val extracted = extractTextField(
+            source = source,
+            mode = mode,
+            fixedOrSingle = value,
+            startMarker = startMarker,
+            endMarker = endMarker,
+            fallback = "",
+            fullSourceFallback = fullSourceFallback,
+            stripAmountsIfRange = false
+        )
+        val matchedCard = if (extracted.isNotEmpty()) {
+            LedgerStorage.getCards(context).firstOrNull { card ->
+                val lower = extracted.lowercase(Locale.KOREA)
+                val kwTokens = (card.keywords + "," + card.name + "," + card.issuer)
+                    .split(",", "\n", "|")
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                kwTokens.any { tok -> LedgerStorage.matchesWildcardToken(lower, tok) }
+            }
+        } else {
+            null
+        }
+        return extracted to matchedCard
     }
 
     private fun parseTimeFromSnippet(rawSnippet: String, baseMillis: Long = System.currentTimeMillis()): Pair<Long?, String> {
@@ -814,6 +1013,9 @@ object NotificationParser {
         return 0 to null
     }
 
+    // ===== [NotificationParser.kt 1/2 끝 · 바로 아래 새 줄에 2/2를 이어서 붙여넣으세요] =====
+    // ===== [NotificationParser.kt 2/2 시작 · 마지막 조각] =====
+
     private fun executeTemplatePipeline(
         context: Context,
         template: ParserTemplate,
@@ -854,7 +1056,9 @@ object NotificationParser {
                     totalQuantity = "",
                     amount = 0L,
                     cleanRawText = rawCombined,
-                    itemsJson = "[]"
+                    itemsJson = "[]",
+                    paymentMethod = "",
+                    isPending = false
                 )
             )
         }
@@ -874,6 +1078,9 @@ object NotificationParser {
         var titleStepExecuted = false
         var merchant = ""
         var fromAccount = ""
+        var paymentMethod = ""
+        var matchedCardForPayment: CardItem? = null
+        var paymentMethodStepExecuted = false
         var toAccount = ""
         var amount = 0L
         var totalQuantity = ""
@@ -1122,27 +1329,39 @@ object NotificationParser {
                     )
                 }
                 "FROM_ACCOUNT" -> {
-                    fromAccount = extractTextField(
+                    fromAccount = extractAccountFieldValue(
+                        context = context,
                         source = workingText,
                         mode = template.fromAccountMode,
-                        fixedOrSingle = template.fromAccountValue,
+                        value = template.fromAccountValue,
                         startMarker = template.fromAccountStart,
                         endMarker = template.fromAccountEnd,
-                        fallback = "",
-                        fullSourceFallback = classificationSource,
-                        stripAmountsIfRange = false
+                        fullSourceFallback = classificationSource
                     )
                 }
+                "PAYMENT_METHOD" -> {
+                    paymentMethodStepExecuted = true
+                    val res = extractPaymentMethodFieldValue(
+                        context = context,
+                        source = workingText,
+                        mode = template.paymentMethodMode,
+                        value = template.paymentMethodValue,
+                        startMarker = template.paymentMethodStart,
+                        endMarker = template.paymentMethodEnd,
+                        fullSourceFallback = classificationSource
+                    )
+                    paymentMethod = res.first
+                    matchedCardForPayment = res.second
+                }
                 "TO_ACCOUNT" -> {
-                    toAccount = extractTextField(
+                    toAccount = extractAccountFieldValue(
+                        context = context,
                         source = workingText,
                         mode = template.toAccountMode,
-                        fixedOrSingle = template.toAccountValue,
+                        value = template.toAccountValue,
                         startMarker = template.toAccountStart,
                         endMarker = template.toAccountEnd,
-                        fallback = "",
-                        fullSourceFallback = classificationSource,
-                        stripAmountsIfRange = false
+                        fullSourceFallback = classificationSource
                     )
                 }
             }
@@ -1165,6 +1384,24 @@ object NotificationParser {
                 fallbackTitle = fallbackTitle,
                 fullSourceFallback = classificationSource
             )
+        }
+
+        if (!paymentMethodStepExecuted) {
+            val res = extractPaymentMethodFieldValue(
+                context = context,
+                source = workingText,
+                mode = template.paymentMethodMode,
+                value = template.paymentMethodValue,
+                startMarker = template.paymentMethodStart,
+                endMarker = template.paymentMethodEnd,
+                fullSourceFallback = classificationSource
+            )
+            paymentMethod = res.first
+            matchedCardForPayment = res.second
+        }
+
+        if (fromAccount.isBlank() && matchedCardForPayment != null && matchedCardForPayment!!.linkedAccountId.isNotBlank()) {
+            fromAccount = resolveSelectedAccountName(context, matchedCardForPayment!!.linkedAccountId)
         }
 
         val nf = NumberFormat.getNumberInstance(Locale.KOREA)
@@ -1205,7 +1442,7 @@ object NotificationParser {
             totalQuantity = "${itemQtySum}개"
         }
 
-        val ignCheck = evaluateFilterDecision(context, rawCombined)
+        val ignCheck = evaluateFilterDecision(context, rawCombined, allowPreBillUpdate = false)
         val canSave = (ignCheck != FilterDecision.IGNORE) && amount > 0L
 
         return TemplatePreviewResult(
@@ -1227,7 +1464,9 @@ object NotificationParser {
                 cleanRawText = rawCombined,
                 itemsJson = itemsArr.toString(),
                 parsedTimestamp = customTs,
-                parsedDateLabel = customDateLabel
+                parsedDateLabel = customDateLabel,
+                paymentMethod = paymentMethod,
+                isPending = template.isPendingPayment && resolvedType != "inc"
             )
         )
     }
