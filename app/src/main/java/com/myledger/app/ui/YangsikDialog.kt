@@ -11,6 +11,7 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.HorizontalScrollView
@@ -35,7 +36,10 @@ object YangsikDialog {
         val spinner: Spinner,
         val valueEdit: EditText,
         val startEdit: EditText,
-        val endEdit: EditText
+        val endEdit: EditText,
+        val selectModeCode: String = "",
+        val entitySpinner: Spinner? = null,
+        val entityIds: List<String> = emptyList()
     )
 
     private data class ExcludeRangeDraft(
@@ -145,6 +149,16 @@ object YangsikDialog {
         return inputs.options.getOrElse(pos) { inputs.options.first() }.code
     }
 
+    private fun getResolvedFieldValue(inputs: FieldExtractorInputs): String {
+        val mode = getSelectedModeCode(inputs)
+        if (inputs.selectModeCode.isNotEmpty() && mode == inputs.selectModeCode) {
+            val spn = inputs.entitySpinner ?: return ""
+            val pos = spn.selectedItemPosition
+            return inputs.entityIds.getOrElse(pos) { "" }
+        }
+        return inputs.valueEdit.text.toString().trim()
+    }
+
     private fun normalizeExtractionOrderCodes(rawOrder: String): List<String> {
         if (rawOrder.isBlank()) return NotificationParser.DEFAULT_EXTRACTION_ORDER
         val reverseMap = mapOf(
@@ -174,10 +188,16 @@ object YangsikDialog {
             "결제처" to "MERCHANT",
             "FROM_ACCOUNT" to "FROM_ACCOUNT",
             "보낸곳" to "FROM_ACCOUNT",
-            "결제수단" to "FROM_ACCOUNT",
+            "보낸곳(통장)" to "FROM_ACCOUNT",
+            "출금통장" to "FROM_ACCOUNT",
             "출금" to "FROM_ACCOUNT",
+            "PAYMENT_METHOD" to "PAYMENT_METHOD",
+            "결제수단" to "PAYMENT_METHOD",
+            "결제수단(카드)" to "PAYMENT_METHOD",
+            "카드" to "PAYMENT_METHOD",
             "TO_ACCOUNT" to "TO_ACCOUNT",
             "받는곳" to "TO_ACCOUNT",
+            "받는곳(통장)" to "TO_ACCOUNT",
             "입금계좌" to "TO_ACCOUNT",
             "입금" to "TO_ACCOUNT"
         )
@@ -311,6 +331,9 @@ object YangsikDialog {
         val previewBoxBg = if (isDark) Color.parseColor("#171719") else Color.WHITE
         val sidebarBg = if (isDark) Color.parseColor("#161618") else Color.parseColor("#ECECEF")
 
+        val accounts = LedgerStorage.getAccounts(activity)
+        val cards = LedgerStorage.getCards(activity)
+
         val metrics = activity.resources.displayMetrics
         val widthDp = (metrics.widthPixels / metrics.density).toInt()
         val heightDp = (metrics.heightPixels / metrics.density).toInt()
@@ -353,7 +376,7 @@ object YangsikDialog {
             background = activity.roundBg(sidebarBg, 14)
             setPadding(activity.dp(6), activity.dp(6), activity.dp(6), activity.dp(6))
             layoutParams = LinearLayout.LayoutParams(
-                activity.dp(132),
+                activity.dp(136),
                 ViewGroup.LayoutParams.MATCH_PARENT
             ).apply { rightMargin = activity.dp(10) }
         }
@@ -577,7 +600,7 @@ object YangsikDialog {
         // 1. 기본·조건 카드
         val basicInfoCard = makeSectionCard()
         addSectionTitle(basicInfoCard, "기본 조건 및 분류")
-        val nameEdit = addTextEdit(basicInfoCard, "규칙 이름", existing?.name ?: "", "예: 택시 결제")
+        val nameEdit = addTextEdit(basicInfoCard, "규칙 이름", existing?.name ?: "", "예: 국민카드 결제 알림")
 
         val includeWordGroups = extractIncludeWordGroups(existing?.includeWords.orEmpty())
         val includeEditRows = mutableListOf<EditText>()
@@ -663,7 +686,7 @@ object YangsikDialog {
 
                 val gEdit = EditText(activity).apply {
                     setText(groupText)
-                    hint = if (idx == 0) "예: 택시, 카카오" else "예: 인천e음"
+                    hint = if (idx == 0) "예: KB국민카드, 승인" else "예: 현대카드, 결제"
                     textSize = activity.sp(13.5f)
                     styleDialogEditText(activity, this, isDark)
                 }
@@ -703,9 +726,57 @@ object YangsikDialog {
         }
         basicInfoCard.addView(actionSpinner)
 
-        val catIdx = NotificationParser.CATEGORIES.indexOf(existing?.category ?: "기타").coerceAtLeast(0)
+        val normExistingCat = NotificationParser.normalizeCategory(existing?.category ?: "기타")
+        val catIdx = NotificationParser.CATEGORIES.indexOf(normExistingCat).coerceAtLeast(0)
         val catSpinner = makeThemedSpinner(activity, isDark, NotificationParser.CATEGORIES, catIdx)
         basicInfoCard.addView(catSpinner)
+
+        basicInfoCard.addView(TextView(activity).apply {
+            text = "납부 예정 여부 (신용카드 결제 알림용)"
+            textSize = activity.sp(11.5f)
+            setTextColor(secColor)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, activity.dp(10), 0, activity.dp(4))
+        })
+
+        var isPendingOn = existing?.isPendingPayment ?: false
+        val pendingToggleBtn = TextView(activity).apply {
+            textSize = activity.sp(12.5f)
+            gravity = Gravity.CENTER
+            setTypeface(null, Typeface.BOLD)
+            setPadding(activity.dp(12), activity.dp(10), activity.dp(12), activity.dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        fun refreshPendingToggleVisual() {
+            if (isPendingOn) {
+                pendingToggleBtn.text = "✓ ⏳ 납부 예정으로 기록 (통장 잔액 미차감 · 예정금 집계)"
+                pendingToggleBtn.setTextColor(Color.WHITE)
+                pendingToggleBtn.background = activity.roundBg(Color.parseColor("#D97706"), 12)
+            } else {
+                pendingToggleBtn.text = "일반 확정 내역으로 기록 (눌러서 납부 예정으로 전환)"
+                pendingToggleBtn.setTextColor(labelColor)
+                pendingToggleBtn.background = activity.roundBg(
+                    if (isDark) Color.parseColor("#2C2C2E") else Color.parseColor("#E5E5EA"),
+                    12
+                )
+            }
+        }
+        refreshPendingToggleVisual()
+        pendingToggleBtn.setOnClickListener {
+            isPendingOn = !isPendingOn
+            refreshPendingToggleVisual()
+        }
+        basicInfoCard.addView(pendingToggleBtn)
+
+        basicInfoCard.addView(TextView(activity).apply {
+            text = "납부 예정을 켜면 실제 통장 잔액은 그대로 두고, 연결된 카드·통장·카테고리에서 납부 예정금으로 모아서 볼 수 있습니다."
+            textSize = activity.sp(10.5f)
+            setTextColor(secColor)
+            setPadding(activity.dp(2), activity.dp(4), activity.dp(2), 0)
+        })
         box.addView(basicInfoCard)
 
         // 2. 제외·범위 카드
@@ -783,7 +854,7 @@ object YangsikDialog {
         }
 
         orderCard.addView(TextView(activity).apply {
-            text = "인식 순서 (1순위 ~ 10순위 자유 선택 · 안 쓸 칸은 '선택 안 함')"
+            text = "인식 순서 (1순위 ~ 11순위 자유 선택 · 안 쓸 칸은 '선택 안 함')"
             textSize = activity.sp(11.5f)
             setTextColor(secColor)
             setTypeface(null, Typeface.BOLD)
@@ -800,8 +871,9 @@ object YangsikDialog {
             ModeOption("TIME", "알림시간"),
             ModeOption("TITLE", "제목"),
             ModeOption("MERCHANT", "결제처"),
-            ModeOption("FROM_ACCOUNT", "보낸곳"),
-            ModeOption("TO_ACCOUNT", "받는곳")
+            ModeOption("FROM_ACCOUNT", "보낸곳(통장)"),
+            ModeOption("PAYMENT_METHOD", "결제수단(카드)"),
+            ModeOption("TO_ACCOUNT", "받는곳(통장)")
         )
         val orderLabelsList = orderOptionChoices.map { it.koreanLabel }
         val initialOrderCodes = normalizeExtractionOrderCodes(
@@ -809,7 +881,7 @@ object YangsikDialog {
         )
 
         val orderSpinners = mutableListOf<Spinner>()
-        (0 until 10).forEach { slotIdx ->
+        (0 until 11).forEach { slotIdx ->
             val row = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -837,6 +909,9 @@ object YangsikDialog {
             orderCard.addView(row)
         }
         box.addView(orderCard)
+
+        // ===== [YangsikDialog.kt 1/2 끝 · 바로 아래 새 줄에 2/2를 이어서 붙여넣으세요] =====
+        // ===== [YangsikDialog.kt 2/2 시작 · 마지막 조각] =====
 
         fun addExtractorBlock(
             fieldLabel: String,
@@ -895,9 +970,148 @@ object YangsikDialog {
             return card to FieldExtractorInputs(options, spinner, valueEdit, startEdit, endEdit)
         }
 
+        fun addEntityExtractorBlock(
+            fieldLabel: String,
+            options: List<ModeOption>,
+            selectModeCode: String,
+            entityLabelTitle: String,
+            entityLabels: List<String>,
+            entityIds: List<String>,
+            initialCode: String,
+            initialValue: String,
+            initialStart: String,
+            initialEnd: String,
+            valueHint: String,
+            startHint: String,
+            endHint: String
+        ): Pair<LinearLayout, FieldExtractorInputs> {
+            val card = makeSectionCard()
+            addSectionTitle(card, fieldLabel)
+
+            val modeIdx = findModeIndex(options, initialCode)
+            val modeSpinner = makeThemedSpinner(activity, isDark, options.map { it.koreanLabel }, modeIdx)
+            card.addView(modeSpinner)
+
+            val selectContainer = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = activity.dp(6) }
+            }
+            selectContainer.addView(TextView(activity).apply {
+                text = entityLabelTitle
+                textSize = activity.sp(11.5f)
+                setTextColor(secColor)
+                setTypeface(null, Typeface.BOLD)
+                setPadding(0, 0, 0, activity.dp(3))
+            })
+            val initEntityIdx = if (initialCode.trim().uppercase(Locale.KOREA) == selectModeCode) {
+                entityIds.indexOf(initialValue.trim()).coerceAtLeast(0)
+            } else {
+                0
+            }
+            val entitySpinner = makeThemedSpinner(activity, isDark, entityLabels, initEntityIdx)
+            selectContainer.addView(entitySpinner)
+            card.addView(selectContainer)
+
+            val textContainer = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            }
+            val initTextVal = if (initialCode.trim().uppercase(Locale.KOREA) == selectModeCode) "" else initialValue
+            val valueEdit = addTextEdit(textContainer, "고정값 또는 기준 문자", initTextVal, valueHint)
+
+            val rangeRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = activity.dp(6) }
+            }
+            val startEdit = EditText(activity).apply {
+                setText(initialStart)
+                hint = startHint
+                textSize = activity.sp(13f)
+                styleDialogEditText(activity, this, isDark)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    rightMargin = activity.dp(4)
+                }
+            }
+            val endEdit = EditText(activity).apply {
+                setText(initialEnd)
+                hint = endHint
+                textSize = activity.sp(13f)
+                styleDialogEditText(activity, this, isDark)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    leftMargin = activity.dp(4)
+                }
+            }
+            rangeRow.addView(startEdit)
+            rangeRow.addView(endEdit)
+            textContainer.addView(rangeRow)
+            card.addView(textContainer)
+
+            fun updateEntityVisibility(pos: Int) {
+                val chosenCode = options.getOrElse(pos) { options.first() }.code
+                val isSelect = (chosenCode == selectModeCode)
+                selectContainer.visibility = if (isSelect) View.VISIBLE else View.GONE
+                textContainer.visibility = if (isSelect) View.GONE else View.VISIBLE
+            }
+            updateEntityVisibility(modeIdx)
+
+            modeSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    updateEntityVisibility(position)
+                }
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
+            }
+
+            box.addView(card)
+
+            return card to FieldExtractorInputs(
+                options = options,
+                spinner = modeSpinner,
+                valueEdit = valueEdit,
+                startEdit = startEdit,
+                endEdit = endEdit,
+                selectModeCode = selectModeCode,
+                entitySpinner = entitySpinner,
+                entityIds = entityIds
+            )
+        }
+
         val textOptions = listOf(
             ModeOption("AUTO", "자동"),
             ModeOption("FIXED", "고정"),
+            ModeOption("AFTER", "~뒤 (~다음)"),
+            ModeOption("BEFORE", "~앞 (~이전)"),
+            ModeOption("BETWEEN", "~사이 (두 문자 사이)"),
+            ModeOption("BETWEEN_INCLUDE_START", "~사이 (첫 글자 포함)"),
+            ModeOption("BETWEEN_INCLUDE_END", "~사이 (끝 문자 포함)"),
+            ModeOption("BETWEEN_INCLUDE_BOTH", "~사이 (둘 다 포함)")
+        )
+
+        val accountFieldOptions = listOf(
+            ModeOption("AUTO", "자동"),
+            ModeOption("ACCOUNT_SELECT", "등록된 통장에서 선택"),
+            ModeOption("FIXED", "고정 직접 입력"),
+            ModeOption("AFTER", "~뒤 (~다음)"),
+            ModeOption("BEFORE", "~앞 (~이전)"),
+            ModeOption("BETWEEN", "~사이 (두 문자 사이)"),
+            ModeOption("BETWEEN_INCLUDE_START", "~사이 (첫 글자 포함)"),
+            ModeOption("BETWEEN_INCLUDE_END", "~사이 (끝 문자 포함)"),
+            ModeOption("BETWEEN_INCLUDE_BOTH", "~사이 (둘 다 포함)")
+        )
+
+        val cardFieldOptions = listOf(
+            ModeOption("AUTO", "자동"),
+            ModeOption("CARD_SELECT", "등록된 카드에서 선택"),
+            ModeOption("FIXED", "고정 직접 입력"),
             ModeOption("AFTER", "~뒤 (~다음)"),
             ModeOption("BEFORE", "~앞 (~이전)"),
             ModeOption("BETWEEN", "~사이 (두 문자 사이)"),
@@ -1045,21 +1259,64 @@ object YangsikDialog {
             endHint = "끝 문자"
         )
 
-        val (fromAccCard, fromAccInputs) = addExtractorBlock(
-            fieldLabel = "보낸 곳 / 결제수단 추출",
-            options = textOptions,
+        val accountLabelsForSpinner = if (accounts.isEmpty()) {
+            listOf("등록된 통장 없음 (계좌 탭에서 먼저 추가)")
+        } else {
+            accounts.map { acc ->
+                if (acc.institution.isNotBlank()) "${acc.name} · ${acc.institution}" else acc.name
+            }
+        }
+        val accountIdsForSpinner = if (accounts.isEmpty()) listOf("") else accounts.map { it.id }
+
+        val cardLabelsForSpinner = if (cards.isEmpty()) {
+            listOf("등록된 카드 없음 (카드 탭에서 먼저 추가)")
+        } else {
+            cards.map { c ->
+                val typeTag = if (c.cardType == "debit") "체크" else "신용"
+                if (c.issuer.isNotBlank()) "${c.name} · ${c.issuer} ($typeTag)" else "${c.name} ($typeTag)"
+            }
+        }
+        val cardIdsForSpinner = if (cards.isEmpty()) listOf("") else cards.map { it.id }
+
+        val (fromAccCard, fromAccInputs) = addEntityExtractorBlock(
+            fieldLabel = "보낸 곳 (출금 통장)",
+            options = accountFieldOptions,
+            selectModeCode = "ACCOUNT_SELECT",
+            entityLabelTitle = "출금 통장 선택 (카드 선택 시 카드에 연결된 통장이 자동 채워짐)",
+            entityLabels = accountLabelsForSpinner,
+            entityIds = accountIdsForSpinner,
             initialCode = existing?.fromAccountMode ?: "AUTO",
             initialValue = existing?.fromAccountValue ?: "",
             initialStart = existing?.fromAccountStart ?: "",
             initialEnd = existing?.fromAccountEnd ?: "",
-            valueHint = "고정 결제수단 또는 ~뒤/~앞 기준 문자",
+            valueHint = "고정 통장명 또는 ~뒤/~앞 기준 문자",
             startHint = "시작 문자",
             endHint = "끝 문자"
         )
 
-        val (toAccCard, toAccInputs) = addExtractorBlock(
-            fieldLabel = "받는 곳 / 입금 계좌 추출",
-            options = textOptions,
+        val (paymentMethodCard, paymentMethodInputs) = addEntityExtractorBlock(
+            fieldLabel = "결제수단 (카드)",
+            options = cardFieldOptions,
+            selectModeCode = "CARD_SELECT",
+            entityLabelTitle = "결제 카드 선택 (카드 탭에 등록한 카드)",
+            entityLabels = cardLabelsForSpinner,
+            entityIds = cardIdsForSpinner,
+            initialCode = existing?.paymentMethodMode ?: "AUTO",
+            initialValue = existing?.paymentMethodValue ?: "",
+            initialStart = existing?.paymentMethodStart ?: "",
+            initialEnd = existing?.paymentMethodEnd ?: "",
+            valueHint = "고정 카드명 또는 ~뒤/~앞 기준 문자",
+            startHint = "시작 문자",
+            endHint = "끝 문자"
+        )
+
+        val (toAccCard, toAccInputs) = addEntityExtractorBlock(
+            fieldLabel = "받는 곳 (입금 통장 / 계좌)",
+            options = accountFieldOptions,
+            selectModeCode = "ACCOUNT_SELECT",
+            entityLabelTitle = "입금 통장 선택",
+            entityLabels = accountLabelsForSpinner,
+            entityIds = accountIdsForSpinner,
             initialCode = existing?.toAccountMode ?: "AUTO",
             initialValue = existing?.toAccountValue ?: "",
             initialStart = existing?.toAccountStart ?: "",
@@ -1136,7 +1393,7 @@ object YangsikDialog {
             syncExcludeRanges()
             syncItemExcludeRanges()
             val actionCode = actionKeys.getOrElse(actionSpinner.selectedItemPosition) { "exp" }
-            val selectedCat = catSpinner.selectedItem.toString()
+            val selectedCat = NotificationParser.normalizeCategory(catSpinner.selectedItem.toString())
             val mappedOrder = collectSelectedOrderCodes()
             val combinedIncWords = mergeIncludeWordGroups(includeWordGroups)
             val combinedExWords = mergeExcludeWordsWithRanges(
@@ -1156,48 +1413,53 @@ object YangsikDialog {
                 itemNameIgnoreWords = itemNameIgnoreEdit.text.toString().trim(),
                 actionType = actionCode,
                 category = selectedCat,
+                isPendingPayment = isPendingOn,
                 multiItemEnabled = true,
                 multiItemBlockEnd = blockEndEdit.text.toString().trim(),
                 excludeExtractedItems = excludeItemsOn,
                 extractionOrder = mappedOrder,
                 titleMode = getSelectedModeCode(titleInputs),
-                titleValue = titleInputs.valueEdit.text.toString().trim(),
+                titleValue = getResolvedFieldValue(titleInputs),
                 titleStart = titleInputs.startEdit.text.toString().trim(),
                 titleEnd = titleInputs.endEdit.text.toString().trim(),
                 merchantMode = getSelectedModeCode(merchantInputs),
-                merchantValue = merchantInputs.valueEdit.text.toString().trim(),
+                merchantValue = getResolvedFieldValue(merchantInputs),
                 merchantStart = merchantInputs.startEdit.text.toString().trim(),
                 merchantEnd = merchantInputs.endEdit.text.toString().trim(),
                 fromAccountMode = getSelectedModeCode(fromAccInputs),
-                fromAccountValue = fromAccInputs.valueEdit.text.toString().trim(),
+                fromAccountValue = getResolvedFieldValue(fromAccInputs),
                 fromAccountStart = fromAccInputs.startEdit.text.toString().trim(),
                 fromAccountEnd = fromAccInputs.endEdit.text.toString().trim(),
+                paymentMethodMode = getSelectedModeCode(paymentMethodInputs),
+                paymentMethodValue = getResolvedFieldValue(paymentMethodInputs),
+                paymentMethodStart = paymentMethodInputs.startEdit.text.toString().trim(),
+                paymentMethodEnd = paymentMethodInputs.endEdit.text.toString().trim(),
                 toAccountMode = getSelectedModeCode(toAccInputs),
-                toAccountValue = toAccInputs.valueEdit.text.toString().trim(),
+                toAccountValue = getResolvedFieldValue(toAccInputs),
                 toAccountStart = toAccInputs.startEdit.text.toString().trim(),
                 toAccountEnd = toAccInputs.endEdit.text.toString().trim(),
                 itemMode = getSelectedModeCode(itemInputs),
-                itemValue = itemInputs.valueEdit.text.toString().trim(),
+                itemValue = getResolvedFieldValue(itemInputs),
                 itemStart = itemInputs.startEdit.text.toString().trim(),
                 itemEnd = itemInputs.endEdit.text.toString().trim(),
                 itemQuantityMode = getSelectedModeCode(itemQuantityInputs),
-                itemQuantityValue = itemQuantityInputs.valueEdit.text.toString().trim(),
+                itemQuantityValue = getResolvedFieldValue(itemQuantityInputs),
                 itemQuantityStart = itemQuantityInputs.startEdit.text.toString().trim(),
                 itemQuantityEnd = itemQuantityInputs.endEdit.text.toString().trim(),
                 itemAmountMode = getSelectedModeCode(itemAmountInputs),
-                itemAmountValue = itemAmountInputs.valueEdit.text.toString().trim(),
+                itemAmountValue = getResolvedFieldValue(itemAmountInputs),
                 itemAmountStart = itemAmountInputs.startEdit.text.toString().trim(),
                 itemAmountEnd = itemAmountInputs.endEdit.text.toString().trim(),
                 amountMode = getSelectedModeCode(amountInputs),
-                amountValue = amountInputs.valueEdit.text.toString().trim(),
+                amountValue = getResolvedFieldValue(amountInputs),
                 amountStart = amountInputs.startEdit.text.toString().trim(),
                 amountEnd = amountInputs.endEdit.text.toString().trim(),
                 quantityMode = getSelectedModeCode(quantityInputs),
-                quantityValue = quantityInputs.valueEdit.text.toString().trim(),
+                quantityValue = getResolvedFieldValue(quantityInputs),
                 quantityStart = quantityInputs.startEdit.text.toString().trim(),
                 quantityEnd = quantityInputs.endEdit.text.toString().trim(),
                 timeMode = getSelectedModeCode(timeInputs),
-                timeValue = timeInputs.valueEdit.text.toString().trim(),
+                timeValue = getResolvedFieldValue(timeInputs),
                 timeStart = timeInputs.startEdit.text.toString().trim(),
                 timeEnd = timeInputs.endEdit.text.toString().trim()
             )
@@ -1231,25 +1493,29 @@ object YangsikDialog {
                 preview.remainingTextAfterItems
             }
 
-            val flowDesc = listOf(p.fromAccount.trim(), p.toAccount.trim())
-                .filter { it.isNotEmpty() }
-                .joinToString(" → ")
-                .ifEmpty { "-" }
-
             val timeDesc = if (p.parsedDateLabel.isNotBlank()) {
                 "${p.parsedDateLabel} (규칙 지정/추출)"
             } else {
                 "자동 (알림 발생·현재 시간)"
             }
 
+            val statusDesc = if (p.isPending) {
+                "⏳ 납부 예정 (통장 잔액 미차감 · 카드/통장/카테고리 예정금 집계)"
+            } else {
+                "확정"
+            }
+
             val separateItemsText = formatSeparateSubItemsPreview(p.itemsJson, nf)
 
             parsedOutputView.text = buildString {
                 append("저장 여부: ${if (p.shouldSave) "기록됨" else "저장 안 됨 / 확인 필요"}\n")
+                append("결제 상태: $statusDesc\n")
                 append("종류/카테고리: ${p.type} / ${p.category}\n")
                 append("제목: ${p.title.ifEmpty { "-" }}\n")
                 append("결제처: ${p.merchant.ifEmpty { "-" }}\n")
-                append("경로(보낸곳→받는곳): $flowDesc\n")
+                append("보낸 곳(출금 통장): ${p.fromAccount.ifEmpty { "-" }}\n")
+                append("결제수단(카드): ${p.paymentMethod.ifEmpty { "-" }}\n")
+                append("받는 곳(입금 계좌): ${p.toAccount.ifEmpty { "-" }}\n")
                 append("알림시간: $timeDesc\n")
                 append("총 금액: ${nf.format(p.amount)}원 · 총 수량: ${p.totalQuantity.ifEmpty { "-" }}\n\n")
                 append("세부 품목 (품목별 분리):\n$separateItemsText")
@@ -1297,7 +1563,7 @@ object YangsikDialog {
             "품목·수량" to listOf(itemCard, itemQuantityCard, quantityCard),
             "품목가격·총액" to listOf(itemAmountCard, amountCard),
             "알림시간" to listOf(timeCard),
-            "제목·결제처·계좌" to listOf(titleCard, merchantCard, fromAccCard, toAccCard),
+            "제목·결제처·통장·카드" to listOf(titleCard, merchantCard, fromAccCard, paymentMethodCard, toAccCard),
             "미리보기" to listOfNotNull(previewCard, deleteRuleBtn)
         )
 
