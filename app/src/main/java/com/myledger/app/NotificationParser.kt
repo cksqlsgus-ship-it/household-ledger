@@ -1564,7 +1564,7 @@ object NotificationParser {
         }
 
         val searchFrom = if (start.isNotEmpty()) sIdx + start.length else 0
-        val eIdx = if (end.isNotEmpty()) findMarkerIndex(source, e, searchFrom) else source.length
+        val eIdx = if (end.isNotEmpty()) findMarkerIndex(source, end, searchFrom) else source.length
         if (end.isNotEmpty() && eIdx < 0) return ""
 
         val contentEnd = if (end.isNotEmpty()) {
