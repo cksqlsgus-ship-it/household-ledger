@@ -79,6 +79,7 @@ class MainActivity : Activity() {
     private lateinit var bottomNavBar: LinearLayout
 
     private var currentTab = "all"
+    private var accountsSubTab = "list"
     private var selectedAccountId: String? = null
     private var selectedAnalysisCategory = "전체"
     private var currentQuery = ""
@@ -178,7 +179,10 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (currentTab == "accounts" && selectedAccountId != null) {
+        if (currentTab == "accounts" && accountsSubTab == "auto") {
+            accountsSubTab = "list"
+            refreshUI()
+        } else if (currentTab == "accounts" && selectedAccountId != null) {
             selectedAccountId = null
             refreshUI()
         } else if (currentTab != "all") {
@@ -544,7 +548,7 @@ class MainActivity : Activity() {
             if (recordId.isEmpty()) continue
 
             val currentType = obj.optString("type", "exp")
-            val currentCat = obj.optString("category", "기타")
+            val currentCat = NotificationParser.normalizeCategory(obj.optString("category", "기타"))
             val currentMerchant = obj.optString("merchant", obj.optString("desc", ""))
             val currentFrom = obj.optString("fromAccount", "")
             val currentTo = obj.optString("toAccount", "")
@@ -575,9 +579,9 @@ class MainActivity : Activity() {
             if (matchedRule != null) {
                 val targetType = if (matchedRule.action == "transfer") "trn" else currentType
                 val targetCat = if (matchedRule.action == "transfer") {
-                    "이체/계좌이동"
+                    "고정 지출"
                 } else {
-                    matchedRule.category.ifBlank { currentCat }
+                    NotificationParser.normalizeCategory(matchedRule.category.ifBlank { currentCat })
                 }
 
                 if (targetType != currentType || targetCat != currentCat) {
@@ -603,6 +607,78 @@ class MainActivity : Activity() {
             }
         }
 
+        return changedCount
+    }
+
+    private fun applyFixedRulesToExistingRecords(): Int {
+        val fixedList = LedgerStorage.getFixedExpenses(this)
+        if (fixedList.isEmpty()) return 0
+
+        val allRecords = LedgerStorage.getRecords(this)
+        var changedCount = 0
+
+        for (i in 0 until allRecords.length()) {
+            val obj = allRecords.optJSONObject(i) ?: continue
+            val recordId = obj.optString("id", "")
+            if (recordId.isEmpty()) continue
+
+            val currentType = obj.optString("type", "exp")
+            val currentCat = NotificationParser.normalizeCategory(obj.optString("category", "기타"))
+            val currentTitle = obj.optString("title", "")
+            val currentMerchant = obj.optString("merchant", obj.optString("desc", ""))
+            val currentFrom = obj.optString("fromAccount", "")
+            val currentTo = obj.optString("toAccount", "")
+            val currentItem = obj.optString("item", "")
+            val currentQty = obj.optString("quantity", "")
+            val currentAmt = obj.optLong("amount", 0L)
+            val currentRaw = obj.optString("raw", "")
+            val currentImg = obj.optString("imagePath", "")
+            val currentDate = obj.optString("date", "")
+            val currentTs = getRecordTimestamp(obj)
+
+            val hay = listOf(currentTitle, currentMerchant, currentFrom, currentTo, currentItem, currentRaw)
+                .filter { it.isNotBlank() }
+                .joinToString("\n")
+            if (hay.isBlank()) continue
+
+            val matchedFixed = NotificationParser.findMatchingFixedExpense(fixedList, hay) ?: continue
+            val targetType = if (matchedFixed.actionType == "trn") "trn" else "exp"
+            val targetCat = NotificationParser.normalizeCategory(matchedFixed.category.ifBlank { "고정 지출" })
+            val targetFrom = currentFrom.ifBlank { matchedFixed.fromAccount }
+            val targetTo = currentTo.ifBlank { matchedFixed.toAccount }
+
+            val subItems = parseSubItems(obj).map { it.copy(category = targetCat) }
+            val newItemsJson = if (subItems.isNotEmpty()) serializeSubItems(subItems) else obj.optString("itemsJson", "[]")
+            val newItemText = if (subItems.isNotEmpty()) formatSubItemsSummary(subItems) else currentItem
+
+            val changed = (targetType != currentType) ||
+                (targetCat != currentCat) ||
+                (targetFrom != currentFrom) ||
+                (targetTo != currentTo) ||
+                (newItemsJson != obj.optString("itemsJson", "[]"))
+
+            if (changed) {
+                LedgerStorage.updateRecord(
+                    context = this,
+                    id = recordId,
+                    type = targetType,
+                    category = targetCat,
+                    merchant = currentMerchant,
+                    fromAccount = targetFrom,
+                    toAccount = targetTo,
+                    item = newItemText,
+                    quantity = currentQty,
+                    amount = currentAmt,
+                    raw = currentRaw,
+                    imagePath = currentImg,
+                    dateStr = currentDate,
+                    timestamp = currentTs,
+                    itemsJson = newItemsJson,
+                    title = currentTitle
+                )
+                changedCount += 1
+            }
+        }
         return changedCount
     }
 
@@ -740,7 +816,7 @@ class MainActivity : Activity() {
     }
 
     private fun parseSubItems(recordObj: JSONObject): List<SubItemDraft> {
-        val fallbackCat = recordObj.optString("category", "기타")
+        val fallbackCat = NotificationParser.normalizeCategory(recordObj.optString("category", "기타"))
         val fallbackAmt = recordObj.optLong("amount", 0L)
         val rawJson = recordObj.optString("itemsJson", "[]")
         val result = mutableListOf<SubItemDraft>()
@@ -752,7 +828,7 @@ class MainActivity : Activity() {
                 val name = obj.optString("name", "").trim()
                 val qty = obj.optInt("qty", 1).coerceAtLeast(1)
                 val amt = obj.optLong("amount", 0L)
-                val cat = obj.optString("category", fallbackCat).ifBlank { fallbackCat }
+                val cat = NotificationParser.normalizeCategory(obj.optString("category", fallbackCat).ifBlank { fallbackCat })
                 if (name.isNotEmpty() || amt > 0L) {
                     result.add(SubItemDraft(name.ifEmpty { "품목 ${i + 1}" }, qty, amt, cat))
                 }
@@ -765,7 +841,12 @@ class MainActivity : Activity() {
             if (itemText.isNotEmpty()) {
                 for (line in itemText.lineSequence().map { it.trim().removePrefix("•").trim() }.filter { it.isNotEmpty() }) {
                     val lineAmt = extractAmountFromText(line).let { if (it > 0L) it else fallbackAmt }
-                    val catMatch = NotificationParser.CATEGORIES.firstOrNull { line.startsWith("[$it]") } ?: fallbackCat
+                    val rawTag = Regex("^\\[([^\\]]+)\\]").find(line)?.groups?.get(1)?.value.orEmpty()
+                    val catMatch = if (rawTag.isNotEmpty()) {
+                        NotificationParser.normalizeCategory(rawTag)
+                    } else {
+                        NotificationParser.CATEGORIES.firstOrNull { line.startsWith("[$it]") } ?: fallbackCat
+                    }
                     val qtyMatch = Regex("\\(([0-9]+)\\s*개\\)").find(line)?.groups?.get(1)?.value?.toIntOrNull() ?: 1
                     val cleanName = line.replace(Regex("^\\[[^\\]]+\\]\\s*"), "")
                         .replace(Regex("\\([0-9]+\\s*개\\)"), "")
@@ -793,7 +874,7 @@ class MainActivity : Activity() {
                     put("name", it.name.trim())
                     put("qty", it.qty.coerceAtLeast(1))
                     put("amount", it.amount.coerceAtLeast(0L))
-                    put("category", it.category)
+                    put("category", NotificationParser.normalizeCategory(it.category))
                 }
             )
         }
@@ -804,14 +885,15 @@ class MainActivity : Activity() {
         val nf = NumberFormat.getNumberInstance(Locale.KOREA)
         return items.joinToString("\n") {
             val q = it.qty.coerceAtLeast(1)
-            "• [${it.category}] ${it.name} (${q}개) : ${nf.format(it.amount)}원"
+            val normCat = NotificationParser.normalizeCategory(it.category)
+            "• [$normCat] ${it.name} (${q}개) : ${nf.format(it.amount)}원"
         }
     }
 
     private fun formatCardCategorySummary(recordObj: JSONObject, subItems: List<SubItemDraft>): String {
-        val baseCat = recordObj.optString("category", "기타")
+        val baseCat = NotificationParser.normalizeCategory(recordObj.optString("category", "기타"))
         if (subItems.isEmpty()) return baseCat
-        val cats = subItems.map { it.category.ifBlank { baseCat } }.distinct()
+        val cats = subItems.map { NotificationParser.normalizeCategory(it.category.ifBlank { baseCat }) }.distinct()
         return if (cats.isEmpty()) baseCat else cats.joinToString("·")
     }
 
@@ -872,35 +954,95 @@ class MainActivity : Activity() {
                     orientation = LinearLayout.VERTICAL
                     setPadding(dp(16), dp(10), dp(16), dp(24))
                 }
-                GyejwaScreen.render(
-                    activity = this,
-                    isDark = isDark,
-                    container = container,
-                    selectedAccountId = selectedAccountId,
-                    onSelectAccount = { id ->
-                        selectedAccountId = id
-                        refreshUI()
-                    },
-                    onRefresh = { refreshUI() },
-                    onRenderRecords = { target, list ->
-                        val bgCard = if (isDark) Color.parseColor("#1C1C1E") else Color.WHITE
-                        val textSecondary = if (isDark) Color.parseColor("#98989D") else Color.parseColor("#6B7280")
-                        val incColor = if (isDark) Color.parseColor("#6495ED") else Color.parseColor("#2563EB")
-                        val expColor = if (isDark) Color.parseColor("#E56B6F") else Color.parseColor("#C83E4D")
-                        val trnColor = if (isDark) Color.parseColor("#A78BFA") else Color.parseColor("#7C3AED")
-                        renderRecordCards(
-                            target,
-                            list,
-                            bgCard,
-                            textSecondary,
-                            incColor,
-                            expColor,
-                            trnColor,
-                            NumberFormat.getNumberInstance(Locale.KOREA),
-                            compact = false
-                        )
+
+                val bgCard = if (isDark) Color.parseColor("#1C1C1E") else Color.WHITE
+                val bgPill = if (isDark) Color.parseColor("#2C2C2E") else Color.parseColor("#E5E5EA")
+                val textPrimary = if (isDark) Color.parseColor("#F5F5F7") else Color.parseColor("#111827")
+                val textSecondary = if (isDark) Color.parseColor("#98989D") else Color.parseColor("#6B7280")
+                val incColor = if (isDark) Color.parseColor("#6495ED") else Color.parseColor("#2563EB")
+                val expColor = if (isDark) Color.parseColor("#E56B6F") else Color.parseColor("#C83E4D")
+                val trnColor = if (isDark) Color.parseColor("#A78BFA") else Color.parseColor("#7C3AED")
+
+                val fixedCount = LedgerStorage.getFixedExpenses(this).size
+                val subTabBar = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    background = roundBg(bgCard, 14)
+                    setPadding(dp(5), dp(5), dp(5), dp(5))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(10) }
+                }
+
+                fun makeSubTabBtn(label: String, isActive: Boolean, onClick: () -> Unit): TextView {
+                    return TextView(this).apply {
+                        text = label
+                        textSize = sp(13f)
+                        gravity = Gravity.CENTER
+                        setTypeface(null, if (isActive) Typeface.BOLD else Typeface.NORMAL)
+                        setTextColor(if (isActive) Color.WHITE else textSecondary)
+                        background = roundBg(if (isActive) Color.parseColor("#B93844") else Color.TRANSPARENT, 10)
+                        setPadding(dp(8), dp(8), dp(8), dp(8))
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                        setOnClickListener { onClick() }
                     }
-                )
+                }
+
+                subTabBar.addView(makeSubTabBtn("🏦 계좌 목록", accountsSubTab == "list") {
+                    if (accountsSubTab != "list" || selectedAccountId != null) {
+                        accountsSubTab = "list"
+                        selectedAccountId = null
+                        refreshUI()
+                    }
+                })
+                subTabBar.addView(makeSubTabBtn("🔁 자동이체 설정 ($fixedCount)", accountsSubTab == "auto") {
+                    if (accountsSubTab != "auto") {
+                        accountsSubTab = "auto"
+                        selectedAccountId = null
+                        refreshUI()
+                    }
+                })
+                container.addView(subTabBar)
+
+                if (accountsSubTab == "auto") {
+                    renderAutoTransferAndFixedPanel(
+                        isDark = isDark,
+                        rightContent = container,
+                        bgCard = bgCard,
+                        bgPill = bgPill,
+                        textPrimary = textPrimary,
+                        textSecondary = textSecondary,
+                        expColor = expColor,
+                        incColor = incColor,
+                        trnColor = trnColor,
+                        nf = NumberFormat.getNumberInstance(Locale.KOREA)
+                    )
+                } else {
+                    GyejwaScreen.render(
+                        activity = this,
+                        isDark = isDark,
+                        container = container,
+                        selectedAccountId = selectedAccountId,
+                        onSelectAccount = { id ->
+                            selectedAccountId = id
+                            refreshUI()
+                        },
+                        onRefresh = { refreshUI() },
+                        onRenderRecords = { target, list ->
+                            renderRecordCards(
+                                target,
+                                list,
+                                bgCard,
+                                textSecondary,
+                                incColor,
+                                expColor,
+                                trnColor,
+                                NumberFormat.getNumberInstance(Locale.KOREA),
+                                compact = false
+                            )
+                        }
+                    )
+                }
                 scroll.addView(container)
                 contentHost.addView(scroll)
             }
@@ -952,9 +1094,13 @@ class MainActivity : Activity() {
                 setPadding(dp(4), dp(2), dp(4), dp(2))
                 setOnClickListener {
                     if (tabKey == "accounts") {
+                        val needsReset = (selectedAccountId != null)
                         selectedAccountId = null
-                    }
-                    if (currentTab != tabKey || (tabKey == "accounts" && selectedAccountId != null)) {
+                        if (currentTab != tabKey || needsReset) {
+                            currentTab = tabKey
+                            refreshUI()
+                        }
+                    } else if (currentTab != tabKey) {
                         currentTab = tabKey
                         refreshUI()
                     }
@@ -1218,7 +1364,7 @@ class MainActivity : Activity() {
         return if (sLabel == eLabel) "매월 $sLabel" else "매월 $sLabel ~ $eLabel"
     }
 
-    // ===== [1/4 끝 · 바로 아래 줄에 2/4를 이어서 붙여넣으세요] =====
+    // ===== [1/4 끝 · 바로 아래 새 줄에 2/4를 이어서 붙여넣으세요] =====
     // ===== [2/4 시작] =====
 
     private fun buildPeriodFilterCard(isDark: Boolean, compact: Boolean = false): LinearLayout {
@@ -1420,7 +1566,7 @@ class MainActivity : Activity() {
             if (!isWithinPeriod(obj)) continue
 
             val type = obj.optString("type", "exp")
-            val category = obj.optString("category", "기타")
+            val category = NotificationParser.normalizeCategory(obj.optString("category", "기타"))
             val recTitle = obj.optString("title", "")
             val merchant = obj.optString("merchant", obj.optString("desc", ""))
             val fromAcc = obj.optString("fromAccount", "")
@@ -1648,6 +1794,10 @@ class MainActivity : Activity() {
         val expColor = if (isDark) Color.parseColor("#E56B6F") else Color.parseColor("#C83E4D")
         val trnColor = if (isDark) Color.parseColor("#A78BFA") else Color.parseColor("#7C3AED")
 
+        if (selectedAnalysisCategory != "전체") {
+            selectedAnalysisCategory = NotificationParser.normalizeCategory(selectedAnalysisCategory)
+        }
+
         val splitRoot = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = FrameLayout.LayoutParams(
@@ -1670,7 +1820,7 @@ class MainActivity : Activity() {
             val subItems = parseSubItems(obj)
 
             if (subItems.isNotEmpty()) {
-                val distinctCats = subItems.map { it.category }.distinct()
+                val distinctCats = subItems.map { NotificationParser.normalizeCategory(it.category) }.distinct()
                 for (c in distinctCats) {
                     catCountInPeriod[c] = (catCountInPeriod[c] ?: 0) + 1
                 }
@@ -1678,7 +1828,7 @@ class MainActivity : Activity() {
                     periodAllExp += subItems.sumOf { it.amount }.let { if (it > 0L) it else amount }
                 }
             } else {
-                val cat = obj.optString("category", "기타")
+                val cat = NotificationParser.normalizeCategory(obj.optString("category", "기타"))
                 catCountInPeriod[cat] = (catCountInPeriod[cat] ?: 0) + 1
                 if (type == "exp") {
                     periodAllExp += amount
@@ -1695,7 +1845,6 @@ class MainActivity : Activity() {
             setPadding(dp(6), dp(6), dp(6), dp(16))
         }
 
-        val fixedItems = LedgerStorage.getFixedExpenses(this)
         val leftCategories = listOf("전체") + NotificationParser.CATEGORIES
         for (cat in leftCategories) {
             val isSelected = (cat == selectedAnalysisCategory)
@@ -1703,13 +1852,6 @@ class MainActivity : Activity() {
                 periodRecords.size
             } else {
                 catCountInPeriod[cat] ?: 0
-            }
-
-            val displayCatLabel = if (cat == "이체/계좌이동") "자동이체·이체" else cat
-            val subCountLabel = if (cat == "이체/계좌이동") {
-                "${cnt}건 · 규칙${fixedItems.size}"
-            } else {
-                "${cnt}건"
             }
 
             val catItem = LinearLayout(this).apply {
@@ -1732,8 +1874,8 @@ class MainActivity : Activity() {
             }
 
             catItem.addView(TextView(this).apply {
-                text = displayCatLabel
-                textSize = sp(if (cat == "이체/계좌이동") 11f else 11.5f)
+                text = cat
+                textSize = sp(11.5f)
                 gravity = Gravity.CENTER
                 isSingleLine = true
                 setTypeface(null, if (isSelected) Typeface.BOLD else Typeface.NORMAL)
@@ -1741,7 +1883,7 @@ class MainActivity : Activity() {
             })
 
             catItem.addView(TextView(this).apply {
-                text = subCountLabel
+                text = "${cnt}건"
                 textSize = sp(10f)
                 gravity = Gravity.CENTER
                 setTextColor(if (isSelected) Color.parseColor("#FDE8E8") else textSecondary)
@@ -1765,21 +1907,6 @@ class MainActivity : Activity() {
 
         val nf = NumberFormat.getNumberInstance(Locale.KOREA)
 
-        if (selectedAnalysisCategory == "이체/계좌이동") {
-            renderAutoTransferAndFixedPanel(
-                isDark = isDark,
-                rightContent = rightContent,
-                bgCard = bgCard,
-                bgPill = bgPill,
-                textPrimary = textPrimary,
-                textSecondary = textSecondary,
-                expColor = expColor,
-                incColor = incColor,
-                trnColor = trnColor,
-                nf = nf
-            )
-        }
-
         rightContent.addView(
             buildPeriodFilterCard(isDark, compact = true).apply {
                 layoutParams = LinearLayout.LayoutParams(
@@ -1797,7 +1924,7 @@ class MainActivity : Activity() {
         val itemAmtMap = mutableMapOf<String, Long>()
 
         for (obj in periodRecords) {
-            val cat = obj.optString("category", "기타")
+            val cat = NotificationParser.normalizeCategory(obj.optString("category", "기타"))
             val type = obj.optString("type", "exp")
             val amount = obj.optLong("amount", 0L)
             val merchant = obj.optString("merchant", obj.optString("desc", "기타"))
@@ -1805,7 +1932,7 @@ class MainActivity : Activity() {
 
             if (subItems.isNotEmpty()) {
                 for (si in subItems) {
-                    val sCat = si.category.ifBlank { cat }
+                    val sCat = NotificationParser.normalizeCategory(si.category.ifBlank { cat })
                     val sAmt = if (si.amount > 0L) si.amount else amount
                     catAllAmtMap[sCat] = (catAllAmtMap[sCat] ?: 0L) + sAmt
 
@@ -1820,7 +1947,7 @@ class MainActivity : Activity() {
                             }
                             "trn" -> {
                                 selTrn += sAmt
-                                if (selectedAnalysisCategory == "이체/계좌이동") {
+                                if (selectedAnalysisCategory == "고정 지출") {
                                     itemAmtMap[si.name] = (itemAmtMap[si.name] ?: 0L) + sAmt
                                 }
                             }
@@ -1831,7 +1958,7 @@ class MainActivity : Activity() {
                         }
                     }
                 }
-                if (selectedAnalysisCategory == "전체" || subItems.any { it.category == selectedAnalysisCategory }) {
+                if (selectedAnalysisCategory == "전체" || subItems.any { NotificationParser.normalizeCategory(it.category) == selectedAnalysisCategory }) {
                     targetRecords.add(obj)
                 }
             } else {
@@ -1847,7 +1974,7 @@ class MainActivity : Activity() {
                         }
                         "trn" -> {
                             selTrn += amount
-                            if (selectedAnalysisCategory == "이체/계좌이동") {
+                            if (selectedAnalysisCategory == "고정 지출") {
                                 itemAmtMap[merchant] = (itemAmtMap[merchant] ?: 0L) + amount
                             }
                         }
@@ -1860,17 +1987,13 @@ class MainActivity : Activity() {
             }
         }
 
-        val shareText = if (selectedAnalysisCategory != "전체" && selectedAnalysisCategory != "이체/계좌이동" && periodAllExp > 0L && selExp > 0L) {
+        val shareText = if (selectedAnalysisCategory != "전체" && periodAllExp > 0L && selExp > 0L) {
             val sharePct = ((selExp.toDouble() / periodAllExp.toDouble()) * 100).toInt()
             " · 전체 지출의 $sharePct%"
         } else {
             ""
         }
-        val sectionHeaderTitle = if (selectedAnalysisCategory == "이체/계좌이동") {
-            "자동이체·이체 내역"
-        } else {
-            selectedAnalysisCategory
-        }
+        val sectionHeaderTitle = selectedAnalysisCategory
         rightContent.addView(
             buildSummaryCard(
                 title = "[$sectionHeaderTitle] ${getPeriodDisplayLabel()}$shareText",
@@ -2046,9 +2169,6 @@ class MainActivity : Activity() {
         contentHost.addView(splitRoot)
     }
 
-    // ===== [2/4 끝 · 바로 아래 줄에 3/4를 이어서 붙여넣으세요] =====
-    // ===== [3/4 시작] =====
-
     private fun renderAutoTransferAndFixedPanel(
         isDark: Boolean,
         rightContent: LinearLayout,
@@ -2142,7 +2262,7 @@ class MainActivity : Activity() {
         }
 
         summaryCard.addView(TextView(this).apply {
-            text = "$monthLabel 정기 자동이체 · 고정 예정 합계"
+            text = "$monthLabel 정기 자동이체 · 고정 지출 예정 합계"
             setTextColor(textSecondary)
             textSize = sp(11f)
             gravity = Gravity.CENTER
@@ -2177,7 +2297,7 @@ class MainActivity : Activity() {
         summaryCard.addView(subRow)
 
         summaryCard.addView(TextView(this).apply {
-            text = "이체(⇄) 및 지출(-) 내역을 자동 대조하고 알림 수신 시 템플릿처럼 분류합니다."
+            text = "규칙을 등록하면 일치하는 알림·기존 내역이 자동으로 [고정 지출] 카테고리로 잡힙니다."
             setTextColor(textSecondary)
             textSize = sp(10.5f)
             gravity = Gravity.CENTER
@@ -2200,7 +2320,7 @@ class MainActivity : Activity() {
 
         if (statusPairs.isEmpty()) {
             rightContent.addView(TextView(this).apply {
-                text = "등록된 자동이체 · 고정 규칙이 없습니다.\n'+ 자동이체·고정 규칙 추가'로 적금, 월세, 관리비, 통신비 등을 템플릿처럼 등록해 보세요."
+                text = "등록된 자동이체 · 고정 규칙이 없습니다.\n'+ 자동이체·고정 규칙 추가'로 적금, 월세, 관리비, 통신비 등을 등록해 보세요."
                 setTextColor(textSecondary)
                 textSize = sp(12f)
                 gravity = Gravity.CENTER
@@ -2214,6 +2334,7 @@ class MainActivity : Activity() {
             val endD = resolveBoundDay(curYear, curMonth, fe.endDay, isEnd = true).coerceAtLeast(startD)
             val dDiff = startD - curDay
             val isTransferRule = (fe.actionType == "trn")
+            val normCat = NotificationParser.normalizeCategory(fe.category.ifBlank { "고정 지출" })
 
             val dDayLabel = when {
                 isDone -> "✓ 완료"
@@ -2264,7 +2385,7 @@ class MainActivity : Activity() {
                 setTypeface(null, Typeface.BOLD)
             })
             badgeRow.addView(TextView(this).apply {
-                text = "$typeTagText · ${fe.category}"
+                text = "$typeTagText · $normCat"
                 setTextColor(typeTagColor)
                 textSize = sp(10.5f)
                 setTypeface(null, Typeface.BOLD)
@@ -2347,7 +2468,7 @@ class MainActivity : Activity() {
                         val ts = cal.timeInMillis
                         val dStr = SimpleDateFormat("MM/dd HH:mm", Locale.KOREA).format(Date(ts))
                         val recType = if (isTransferRule) "trn" else "exp"
-                        val recCat = fe.category.ifBlank { if (isTransferRule) "이체/계좌이동" else "고정 지출" }
+                        val recCat = NotificationParser.normalizeCategory(fe.category.ifBlank { "고정 지출" })
                         val recMerchant = fe.merchant.ifBlank { fe.title }
 
                         LedgerStorage.addManualRecordWithDate(
@@ -2365,8 +2486,7 @@ class MainActivity : Activity() {
                             title = fe.title
                         )
                         refreshUI()
-                        val kindWord = if (isTransferRule) "이체" else "지출"
-                        Toast.makeText(this@MainActivity, "\"${fe.title}\" ${kindWord}가 장부에 기록되었습니다.", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this@MainActivity, "\"${fe.title}\" 내역이 [${recCat}]로 기록되었습니다.", Toast.LENGTH_SHORT).show()
                     }
                 }
                 btnRow.addView(recordNowBtn)
@@ -2405,6 +2525,9 @@ class MainActivity : Activity() {
             rightContent.addView(card)
         }
     }
+
+    // ===== [2/4 끝 · 바로 아래 새 줄에 3/4를 이어서 붙여넣으세요] =====
+    // ===== [3/4 시작] =====
 
     private fun showFixedExpenseTemplateDialog(existing: FixedExpenseItem?) {
         val isDark = LedgerStorage.isDarkMode(this)
@@ -2462,7 +2585,7 @@ class MainActivity : Activity() {
         val titleEdit = addField(basicCard, "규칙 이름 (목록 제목)", existing?.title ?: "", "예: 적금 자동이체, 월세, 관리비, 유튜브")
 
         basicCard.addView(TextView(this).apply {
-            text = "거래 종류 및 카테고리"
+            text = "거래 종류 및 카테고리 (기본: 고정 지출 자동 반영)"
             textSize = sp(11.5f)
             setTextColor(secColor)
             setTypeface(null, Typeface.BOLD)
@@ -2472,40 +2595,22 @@ class MainActivity : Activity() {
         val typeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
-        val initTypeIdx = if (existing == null) 0 else if (existing.actionType == "trn") 0 else 1
-        val typeSpinner = makeThemedSpinner(isDark, listOf("⇄ (이체)", "- (지출)"), initTypeIdx).apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+        val initTypeIdx = if (existing?.actionType == "trn") 1 else 0
+        val typeSpinner = makeThemedSpinner(isDark, listOf("- (지출 · 고정지출)", "⇄ (이체 · 고정지출)"), initTypeIdx).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f).apply {
                 rightMargin = dp(6)
             }
         }
-        val defaultCatForNew = "이체/계좌이동"
-        val initCatName = existing?.category?.ifBlank { defaultCatForNew } ?: defaultCatForNew
-        val initCatIdx = NotificationParser.CATEGORIES.indexOf(initCatName).coerceAtLeast(0)
+        val initCatName = NotificationParser.normalizeCategory(existing?.category?.ifBlank { "고정 지출" } ?: "고정 지출")
+        val initCatIdx = NotificationParser.CATEGORIES.indexOf(initCatName).let {
+            if (it >= 0) it else NotificationParser.CATEGORIES.indexOf("고정 지출").coerceAtLeast(0)
+        }
         val catSpinner = makeThemedSpinner(isDark, NotificationParser.CATEGORIES, initCatIdx).apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f)
         }
         typeRow.addView(typeSpinner)
         typeRow.addView(catSpinner)
         basicCard.addView(typeRow)
-
-        var typeSpinnerReady = false
-        typeSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                if (!typeSpinnerReady) {
-                    typeSpinnerReady = true
-                    return
-                }
-                val currentCat = catSpinner.selectedItem.toString()
-                if (position == 0 && (currentCat == "고정 지출" || currentCat == "식비")) {
-                    val trnIdx = NotificationParser.CATEGORIES.indexOf("이체/계좌이동")
-                    if (trnIdx >= 0) catSpinner.setSelection(trnIdx)
-                } else if (position == 1 && currentCat == "이체/계좌이동") {
-                    val fixIdx = NotificationParser.CATEGORIES.indexOf("고정 지출")
-                    if (fixIdx >= 0) catSpinner.setSelection(fixIdx)
-                }
-            }
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
-        }
 
         basicCard.addView(TextView(this).apply {
             text = "결제 · 이체 기간 (시작일 ~ 종료일 · 말일은 0 또는 말일)"
@@ -2596,7 +2701,7 @@ class MainActivity : Activity() {
 
         val matchCard = makeCard()
         matchCard.addView(TextView(this).apply {
-            text = "3. 알림 · 이메일 자동 인식 조건 (템플릿 매칭)"
+            text = "3. 알림 · 이메일 자동 인식 조건 (자동 고정지출 분류)"
             textSize = sp(13f)
             setTextColor(labelColor)
             setTypeface(null, Typeface.BOLD)
@@ -2726,7 +2831,7 @@ class MainActivity : Activity() {
         scroll.addView(box)
 
         AlertDialog.Builder(this, getDialogTheme(isDark))
-            .setTitle(if (existing == null) "정기 자동이체 · 고정 규칙 추가" else "정기 자동이체 · 고정 규칙 수정")
+            .setTitle(if (existing == null) "자동이체 · 고정지출 규칙 추가" else "자동이체 · 고정지출 규칙 수정")
             .setView(scroll)
             .setPositiveButton("저장") { _, _ ->
                 syncIncludeGroups()
@@ -2750,8 +2855,8 @@ class MainActivity : Activity() {
                     .joinToString(" | ")
                     .ifEmpty { title }
 
-                val actionCode = if (typeSpinner.selectedItemPosition == 0) "trn" else "exp"
-                val selectedCat = catSpinner.selectedItem.toString()
+                val actionCode = if (typeSpinner.selectedItemPosition == 1) "trn" else "exp"
+                val selectedCat = NotificationParser.normalizeCategory(catSpinner.selectedItem.toString())
 
                 if (title.isNotEmpty() && amt > 0L) {
                     val item = FixedExpenseItem(
@@ -2774,8 +2879,10 @@ class MainActivity : Activity() {
                     } else {
                         LedgerStorage.updateFixedExpense(this, item)
                     }
+                    val fixedApplied = applyFixedRulesToExistingRecords()
                     refreshUI()
-                    Toast.makeText(this, "\"$title\" 규칙이 저장되었습니다.", Toast.LENGTH_SHORT).show()
+                    val extraMsg = if (fixedApplied > 0) " (기존 내역 ${fixedApplied}건 $selectedCat 반영)" else ""
+                    Toast.makeText(this, "\"$title\" 규칙이 저장되었습니다.$extraMsg", Toast.LENGTH_LONG).show()
                 } else {
                     Toast.makeText(this, "규칙 이름과 예상 금액을 입력해 주세요.", Toast.LENGTH_SHORT).show()
                 }
@@ -2783,9 +2890,6 @@ class MainActivity : Activity() {
             .setNegativeButton("취소", null)
             .show()
     }
-
-    // ===== [3/4 끝 · 바로 아래 줄에 4/4를 이어서 붙여넣으세요] =====
-    // ===== [4/4 시작 · 마지막 조각] =====
 
     private fun renderSettingsTab(isDark: Boolean, container: LinearLayout) {
         val bgCard = if (isDark) Color.parseColor("#1C1C1E") else Color.WHITE
@@ -2968,8 +3072,8 @@ class MainActivity : Activity() {
                 val badgeLabel = when (rule.action) {
                     "pass" -> "✓ 통과 우선"
                     "ignore", "delete" -> "🚫 무시 우선"
-                    "transfer" -> "⇄ 이체(통과 우선)"
-                    else -> "${rule.category}(통과 우선)"
+                    "transfer" -> "⇄ 고정지출(통과 우선)"
+                    else -> "${NotificationParser.normalizeCategory(rule.category)}(통과 우선)"
                 }
                 val badgeColor = when (rule.action) {
                     "pass" -> Color.parseColor("#6495ED")
@@ -3042,10 +3146,11 @@ class MainActivity : Activity() {
                 val deletedIgnored = deleteIgnoredExistingRecords()
                 val existingChanged = applyAndModeRulesToExistingRecords()
                 val tplUpdated = applyTemplatesToExistingRecords()
+                val fixedUpdated = applyFixedRulesToExistingRecords()
                 refreshUI()
                 Toast.makeText(
                     this,
-                    "보류함 기록 ${promoted}건 / 무시복구 ${restoredFromIgnored}건 / 무시이동 ${ignored}건 / 무시삭제 ${deletedIgnored}건 / 분류 ${existingChanged}건 / 양식 반영 ${tplUpdated}건",
+                    "보류함 기록 ${promoted}건 / 무시복구 ${restoredFromIgnored}건 / 무시이동 ${ignored}건 / 무시삭제 ${deletedIgnored}건 / 분류 ${existingChanged + fixedUpdated}건 / 양식 반영 ${tplUpdated}건",
                     Toast.LENGTH_LONG
                 ).show()
             })
@@ -3400,7 +3505,7 @@ class MainActivity : Activity() {
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 })
                 topLine.addView(TextView(this).apply {
-                    text = "$typeBadge · ${tpl.category}"
+                    text = "$typeBadge · ${NotificationParser.normalizeCategory(tpl.category)}"
                     setTextColor(typeBadgeColor)
                     textSize = sp(11f)
                     setTypeface(null, Typeface.BOLD)
@@ -3486,6 +3591,9 @@ class MainActivity : Activity() {
 
         container.addView(groupCard)
     }
+
+    // ===== [3/4 끝 · 바로 아래 새 줄에 4/4를 이어서 붙여넣으세요] =====
+    // ===== [4/4 시작 · 마지막 조각] =====
 
     private fun showUnmatchedAlertActionDialog(alert: UnmatchedAlertItem) {
         val isDark = LedgerStorage.isDarkMode(this)
@@ -3666,7 +3774,7 @@ class MainActivity : Activity() {
         val actionLabels = listOf(
             "✓ 통과 (통과 우선 · 무시 단어가 있어도 포함 단어 일치 시 기록)",
             "🚫 무시 (무시 우선 · 포함 단어가 있어도 무시 단어 일치 시 차단)",
-            "⇄ 내 통장간 이동 (통과 우선 · 이체로 자동 분류 및 기록)",
+            "⇄ 이체 / 자동이체 (통과 우선 · 고정 지출로 자동 분류 및 기록)",
             "🏷️ 특정 카테고리로 자동 분류 (통과 우선 · 지정 카테고리 기록)"
         )
         val normalizedAction = when (existing?.action) {
@@ -3716,7 +3824,8 @@ class MainActivity : Activity() {
             setTypeface(null, Typeface.BOLD)
             setPadding(0, dp(12), 0, dp(4))
         }
-        val catIdx = NotificationParser.CATEGORIES.indexOf(existing?.category ?: "기타").coerceAtLeast(0)
+        val initRuleCat = NotificationParser.normalizeCategory(existing?.category ?: "기타")
+        val catIdx = NotificationParser.CATEGORIES.indexOf(initRuleCat).coerceAtLeast(0)
         val catSpinner = makeThemedSpinner(isDark, NotificationParser.CATEGORIES, catIdx)
         box.addView(catLabel)
         box.addView(catSpinner)
@@ -3743,7 +3852,7 @@ class MainActivity : Activity() {
                     return@setPositiveButton
                 }
                 val action = actionCodes.getOrElse(actionSpinner.selectedItemPosition) { "pass" }
-                val targetCat = if (action == "transfer") "이체/계좌이동" else catSpinner.selectedItem.toString()
+                val targetCat = if (action == "transfer") "고정 지출" else NotificationParser.normalizeCategory(catSpinner.selectedItem.toString())
 
                 if (existing == null) {
                     LedgerStorage.addAutoRule(this, kw, ign, action, targetCat)
@@ -4132,9 +4241,9 @@ class MainActivity : Activity() {
                         else -> "exp"
                     }
                     val cat = if (type == "trn" && catSpinner.selectedItemPosition == 0) {
-                        "이체/계좌이동"
+                        "고정 지출"
                     } else {
-                        catSpinner.selectedItem.toString()
+                        NotificationParser.normalizeCategory(catSpinner.selectedItem.toString())
                     }
                     val item = itemInput.text.toString().trim()
                     val qty = qtyInput.text.toString().trim()
@@ -4411,7 +4520,7 @@ class MainActivity : Activity() {
 
         val recordId = recordObj.optString("id", "")
         val oldType = recordObj.optString("type", "exp")
-        val oldCat = recordObj.optString("category", "기타")
+        val oldCat = NotificationParser.normalizeCategory(recordObj.optString("category", "기타"))
         val oldMerchant = recordObj.optString("merchant", recordObj.optString("desc", ""))
         val oldFrom = recordObj.optString("fromAccount", "")
         val oldTo = recordObj.optString("toAccount", "")
@@ -4639,7 +4748,8 @@ class MainActivity : Activity() {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                 }
-                val sCatIdx = NotificationParser.CATEGORIES.indexOf(draft.category).coerceAtLeast(0)
+                val normDraftCat = NotificationParser.normalizeCategory(draft.category)
+                val sCatIdx = NotificationParser.CATEGORIES.indexOf(normDraftCat).coerceAtLeast(0)
                 val sCatSp = makeThemedSpinner(isDark, NotificationParser.CATEGORIES, sCatIdx).apply {
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                         rightMargin = dp(6)
@@ -4708,7 +4818,7 @@ class MainActivity : Activity() {
                     2 -> "trn"
                     else -> "exp"
                 }
-                var newCat = catSpinner.selectedItem.toString()
+                var newCat = NotificationParser.normalizeCategory(catSpinner.selectedItem.toString())
                 val newFrom = fromEdit.text.toString().trim()
                 val newTo = toEdit.text.toString().trim()
                 var newMerchant = merchantEdit.text.toString().trim().ifEmpty { oldMerchant }
@@ -4722,7 +4832,7 @@ class MainActivity : Activity() {
                 for (q in itemEditsList) {
                     val iName = q.nameEdit.text.toString().trim()
                     val iQty = q.qtyEdit.text.toString().trim().toIntOrNull()?.coerceAtLeast(1) ?: 1
-                    val iCat = q.catSpinner.selectedItem.toString()
+                    val iCat = NotificationParser.normalizeCategory(q.catSpinner.selectedItem.toString())
                     val iAmt = q.amtEdit.text.toString().trim().toLongOrNull() ?: 0L
                     if (iName.isNotEmpty() || iAmt > 0L) {
                         collectedItems.add(SubItemDraft(iName.ifEmpty { "세부 품목" }, iQty, iAmt, iCat))
@@ -4872,7 +4982,7 @@ class MainActivity : Activity() {
                     itemExcludeWords = obj.optString("itemExcludeWords", ""),
                     itemNameIgnoreWords = obj.optString("itemNameIgnoreWords", ""),
                     actionType = obj.optString("actionType", "exp"),
-                    category = obj.optString("category", "기타"),
+                    category = NotificationParser.normalizeCategory(obj.optString("category", "기타")),
                     multiItemEnabled = obj.optBoolean("multiItemEnabled", true),
                     multiItemBlockEnd = obj.optString("multiItemBlockEnd", ""),
                     excludeExtractedItems = obj.optBoolean("excludeExtractedItems", true),
