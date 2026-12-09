@@ -50,7 +50,6 @@ object NotificationParser {
         "구독/통신",
         "의료/건강",
         "수입",
-        "이체/계좌이동",
         "고정 지출",
         "기타"
     )
@@ -67,6 +66,15 @@ object NotificationParser {
         "FROM_ACCOUNT",
         "TO_ACCOUNT"
     )
+
+    fun normalizeCategory(raw: String): String {
+        val trimmed = raw.trim()
+        return when {
+            trimmed.isEmpty() -> "기타"
+            trimmed == "이체/계좌이동" || trimmed == "자동이체" || trimmed == "자동이체·이체" -> "고정 지출"
+            else -> trimmed
+        }
+    }
 
     private data class ItemCandidate(
         val name: String,
@@ -184,6 +192,67 @@ object NotificationParser {
         return FilterDecision.UNMATCHED
     }
 
+    private fun applyFixedRuleToParsedEntry(base: ParsedEntry, fixed: FixedExpenseItem): ParsedEntry {
+        val resolvedType = if (fixed.actionType == "trn") "trn" else "exp"
+        val resolvedCategory = normalizeCategory(fixed.category.ifBlank { "고정 지출" })
+        val resolvedTitle = fixed.title.ifBlank { base.title }
+        val resolvedMerchant = fixed.merchant.ifBlank { base.merchant.ifBlank { fixed.title } }
+        val resolvedFrom = base.fromAccount.ifBlank { fixed.fromAccount }
+        val resolvedTo = base.toAccount.ifBlank { fixed.toAccount }
+        val finalAmount = if (base.amount > 0L) base.amount else fixed.amount
+
+        val nf = NumberFormat.getNumberInstance(Locale.KOREA)
+        val updatedItemsArr = JSONArray()
+        val updatedLines = mutableListOf<String>()
+
+        try {
+            val existingArr = JSONArray(base.itemsJson)
+            for (i in 0 until existingArr.length()) {
+                val obj = existingArr.optJSONObject(i) ?: continue
+                val name = obj.optString("name", "").trim().ifEmpty { fixed.title.ifBlank { resolvedMerchant } }
+                val qty = obj.optInt("qty", 1).coerceAtLeast(1)
+                val amt = obj.optLong("amount", 0L).let { if (it > 0L) it else finalAmount }
+                updatedItemsArr.put(
+                    JSONObject().apply {
+                        put("name", name)
+                        put("qty", qty)
+                        put("amount", amt)
+                        put("category", resolvedCategory)
+                    }
+                )
+                updatedLines.add("• [$resolvedCategory] $name (${qty}개) : ${nf.format(amt)}원")
+            }
+        } catch (_: Exception) {
+        }
+
+        if (updatedItemsArr.length() == 0) {
+            val itemTitle = fixed.title.ifBlank { resolvedMerchant }
+            updatedItemsArr.put(
+                JSONObject().apply {
+                    put("name", itemTitle)
+                    put("qty", 1)
+                    put("amount", finalAmount)
+                    put("category", resolvedCategory)
+                }
+            )
+            updatedLines.add("• [$resolvedCategory] $itemTitle (1건) : ${nf.format(finalAmount)}원")
+        }
+
+        return base.copy(
+            shouldSave = base.shouldSave && finalAmount > 0L,
+            type = resolvedType,
+            category = resolvedCategory,
+            title = resolvedTitle,
+            merchant = resolvedMerchant,
+            fromAccount = resolvedFrom,
+            toAccount = resolvedTo,
+            itemSummary = updatedLines.joinToString("\n"),
+            totalQuantity = base.totalQuantity.ifBlank { "1건" },
+            amount = finalAmount,
+            itemsJson = updatedItemsArr.toString()
+        )
+    }
+
     fun parse(context: Context, title: String, text: String): ParsedEntry {
         val cleanInputTitle = title.trim()
         val rawCombined = listOf(cleanInputTitle, text.trim())
@@ -220,6 +289,8 @@ object NotificationParser {
         }
 
         val classifyRule = findMatchingClassifyRule(rules, rawCombined, cleanedText)
+        val fixedList = LedgerStorage.getFixedExpenses(context)
+        val matchedFixed = findMatchingFixedExpense(fixedList, rawCombined)
 
         if (matchedTemplate != null) {
             val exec = executeTemplatePipeline(
@@ -231,16 +302,17 @@ object NotificationParser {
                 fallbackMerchant = fallbackMerchant,
                 classifyRule = classifyRule
             )
-            return exec.parsed
+            return if (matchedFixed != null) {
+                applyFixedRuleToParsedEntry(exec.parsed, matchedFixed)
+            } else {
+                exec.parsed
+            }
         }
 
-        val fixedList = LedgerStorage.getFixedExpenses(context)
-        val matchedFixed = findMatchingFixedExpense(fixedList, rawCombined)
         if (matchedFixed != null) {
             val fixedCleaned = removeExcludedLines(rawCombined, matchedFixed.excludeWords)
             val resolvedType = if (matchedFixed.actionType == "trn") "trn" else "exp"
-            val defaultCat = if (resolvedType == "trn") "이체/계좌이동" else "고정 지출"
-            val resolvedCategory = matchedFixed.category.ifBlank { defaultCat }
+            val resolvedCategory = normalizeCategory(matchedFixed.category.ifBlank { "고정 지출" })
             val resolvedTitle = matchedFixed.title.ifBlank { cleanInputTitle }
             val resolvedMerchant = matchedFixed.merchant.ifBlank {
                 matchedFixed.title.ifBlank { fallbackMerchant }
@@ -312,7 +384,7 @@ object NotificationParser {
                         "trn" -> "trn"
                         else -> "exp"
                     },
-                    category = template.category.ifBlank { "기타" },
+                    category = normalizeCategory(template.category),
                     title = "",
                     merchant = "",
                     fromAccount = "",
@@ -672,9 +744,9 @@ object NotificationParser {
             else -> "exp"
         }
         val baseCategory = if (baseType == "trn" && template.category == "기타") {
-            "이체/계좌이동"
+            "고정 지출"
         } else {
-            template.category.ifBlank { "기타" }
+            normalizeCategory(template.category)
         }
         val (resolvedType, resolvedCategory) = applyRuleOverride(baseType, baseCategory, classifyRule)
 
@@ -1274,11 +1346,11 @@ object NotificationParser {
         baseCategory: String,
         rule: AutoRule?
     ): Pair<String, String> {
-        rule ?: return baseType to baseCategory
+        rule ?: return baseType to normalizeCategory(baseCategory)
         return when (rule.action) {
-            "transfer" -> "trn" to "이체/계좌이동"
-            "category" -> baseType to rule.category.ifBlank { baseCategory }
-            else -> baseType to baseCategory
+            "transfer" -> "trn" to "고정 지출"
+            "category" -> baseType to normalizeCategory(rule.category.ifBlank { baseCategory })
+            else -> baseType to normalizeCategory(baseCategory)
         }
     }
 
@@ -1326,7 +1398,7 @@ object NotificationParser {
         return bestTemplate
     }
 
-    private fun findMatchingFixedExpense(fixedList: List<FixedExpenseItem>, text: String): FixedExpenseItem? {
+    fun findMatchingFixedExpense(fixedList: List<FixedExpenseItem>, text: String): FixedExpenseItem? {
         if (text.isBlank()) return null
         val lowerText = text.lowercase(Locale.KOREA)
 
