@@ -234,7 +234,7 @@ object GyejwaScreen {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
                     }
-                    val topMeta = if (acc.institution.isNotBlank()) "${acc.name} ·${acc.institution}" else acc.name
+                    val topMeta = if (acc.institution.isNotBlank()) "${acc.name} · ${acc.institution}" else acc.name
                     topRow.addView(TextView(activity).apply {
                         text = topMeta
                         setTextColor(textPrimary)
@@ -372,7 +372,7 @@ object GyejwaScreen {
             ).apply { bottomMargin = CommonUi.dp(activity, 10) }
         }
 
-        val titleStr = if (account.institution.isNotBlank()) "${account.name} ·${account.institution}" else account.name
+        val titleStr = if (account.institution.isNotBlank()) "${account.name} · ${account.institution}" else account.name
         detailSummaryCard.addView(TextView(activity).apply {
             text = titleStr
             setTextColor(textSecondary)
@@ -411,4 +411,215 @@ object GyejwaScreen {
         detailSummaryCard.addView(ioRow)
 
         detailSummaryCard.addView(TextView(activity).apply {
-            text = "시작 잔액 ${nf.format(account.initialBalance)}원 · 키워드
+            text = "시작 잔액 ${nf.format(account.initialBalance)}원 · 키워드: ${account.keywords}"
+            setTextColor(textSecondary)
+            textSize = CommonUi.sp(activity, 11f)
+            gravity = Gravity.CENTER
+            setPadding(0, CommonUi.dp(activity, 8), 0, 0)
+        })
+
+        if (account.autoTransferNote.isNotBlank()) {
+            detailSummaryCard.addView(TextView(activity).apply {
+                text = "자동이체 메모: ${account.autoTransferNote}"
+                setTextColor(trnColor)
+                textSize = CommonUi.sp(activity, 11.5f)
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding(0, CommonUi.dp(activity, 4), 0, 0)
+            })
+        }
+        container.addView(detailSummaryCard)
+
+        container.addView(TextView(activity).apply {
+            text = "계좌 결제·이체 내역 ${summary.matchedRecords.size}건 (눌러서 세부 품목 · 수정)"
+            setTextColor(textSecondary)
+            textSize = CommonUi.sp(activity, 12f)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(CommonUi.dp(activity, 4), CommonUi.dp(activity, 4), CommonUi.dp(activity, 4), CommonUi.dp(activity, 6))
+        })
+
+        onRenderRecords(container, summary.matchedRecords)
+    }
+
+    private fun showAddDialog(activity: Activity, isDark: Boolean, onSaved: () -> Unit) {
+        val labelColor = if (isDark) Color.parseColor("#E5E7EB") else Color.parseColor("#374151")
+
+        val scroll = ScrollView(activity)
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(CommonUi.dp(activity, 18), CommonUi.dp(activity, 14), CommonUi.dp(activity, 18), CommonUi.dp(activity, 10))
+        }
+
+        fun addField(label: String, hintStr: String, isSignedNumber: Boolean = false): EditText {
+            box.addView(TextView(activity).apply {
+                text = label
+                textSize = CommonUi.sp(activity, 12f)
+                setTextColor(labelColor)
+                setTypeface(null, Typeface.BOLD)
+                setPadding(0, CommonUi.dp(activity, 6), 0, CommonUi.dp(activity, 3))
+            })
+            val edit = EditText(activity).apply {
+                hint = hintStr
+                textSize = CommonUi.sp(activity, 14f)
+                if (isSignedNumber) {
+                    inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
+                }
+                CommonUi.styleDialogEditText(activity, this, isDark)
+            }
+            box.addView(edit)
+            return edit
+        }
+
+        val nameEdit = addField("통장 이름", "예: 월급 통장, 생활비 통장, 여가 통장")
+        val instEdit = addField("은행 / 증권사", "예: 토스뱅크, 국민은행, 한국투자증권")
+        val initBalEdit = addField("시작 잔액 (원)", "숫자만 입력 (예: 1000000)", isSignedNumber = true)
+        val kwEdit = addField("자동 매칭 키워드 (쉼표로 구분)", "예: 생활비, 토뱅, 이정*")
+        val autoNoteEdit = addField("자동이체 설정 메모 (선택)", "예: 매월 25일 월급통장에서 80만원 입금")
+
+        scroll.addView(box)
+
+        AlertDialog.Builder(activity, CommonUi.getDialogTheme(isDark))
+            .setTitle("계좌 추가")
+            .setView(scroll)
+            .setPositiveButton("저장") { _, _ ->
+                val name = nameEdit.text.toString().trim()
+                val inst = instEdit.text.toString().trim()
+                val initBal = initBalEdit.text.toString().trim().toLongOrNull() ?: 0L
+                val kw = kwEdit.text.toString().trim().ifEmpty { name }
+                val note = autoNoteEdit.text.toString().trim()
+                if (name.isNotEmpty()) {
+                    LedgerStorage.addAccount(activity, name, inst, initBal, kw, note)
+                    onSaved()
+                } else {
+                    Toast.makeText(activity, "통장 이름을 입력해 주세요.", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("취소", null)
+            .show()
+    }
+
+    private fun showEditDialog(
+        activity: Activity,
+        isDark: Boolean,
+        account: AccountItem,
+        onDeleted: () -> Unit,
+        onSaved: () -> Unit
+    ) {
+        val labelColor = if (isDark) Color.parseColor("#E5E7EB") else Color.parseColor("#374151")
+
+        val scroll = ScrollView(activity)
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(CommonUi.dp(activity, 18), CommonUi.dp(activity, 14), CommonUi.dp(activity, 18), CommonUi.dp(activity, 10))
+        }
+
+        fun addField(label: String, initial: String, isSignedNumber: Boolean = false): EditText {
+            box.addView(TextView(activity).apply {
+                text = label
+                textSize = CommonUi.sp(activity, 12f)
+                setTextColor(labelColor)
+                setTypeface(null, Typeface.BOLD)
+                setPadding(0, CommonUi.dp(activity, 6), 0, CommonUi.dp(activity, 3))
+            })
+            val edit = EditText(activity).apply {
+                setText(initial)
+                textSize = CommonUi.sp(activity, 14f)
+                if (isSignedNumber) {
+                    inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
+                }
+                CommonUi.styleDialogEditText(activity, this, isDark)
+            }
+            box.addView(edit)
+            return edit
+        }
+
+        val nameEdit = addField("통장 이름", account.name)
+        val instEdit = addField("은행 / 증권사", account.institution)
+        val initBalEdit = addField("시작 잔액 (원)", account.initialBalance.toString(), isSignedNumber = true)
+        val kwEdit = addField("자동 매칭 키워드", account.keywords)
+        val autoNoteEdit = addField("자동이체 설정 메모", account.autoTransferNote)
+
+        var dialogRef: AlertDialog? = null
+        val deleteBtn = CommonUi.makePillButton(activity, isDark, "계좌 삭제", isActive = false) {
+            AlertDialog.Builder(activity, CommonUi.getDialogTheme(isDark))
+                .setTitle("계좌 삭제")
+                .setMessage("\"${account.name}\" 계좌를 삭제할까요?")
+                .setPositiveButton("삭제") { _, _ ->
+                    LedgerStorage.removeAccount(activity, account.id)
+                    dialogRef?.dismiss()
+                    onDeleted()
+                }
+                .setNegativeButton("취소", null)
+                .show()
+        }.apply {
+            setTextColor(Color.parseColor("#E56B6F"))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = CommonUi.dp(activity, 14) }
+        }
+        box.addView(deleteBtn)
+
+        scroll.addView(box)
+
+        dialogRef = AlertDialog.Builder(activity, CommonUi.getDialogTheme(isDark))
+            .setTitle("계좌 정보 수정")
+            .setView(scroll)
+            .setPositiveButton("저장") { _, _ ->
+                val name = nameEdit.text.toString().trim()
+                if (name.isEmpty()) {
+                    Toast.makeText(activity, "통장 이름을 입력해 주세요.", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                val inst = instEdit.text.toString().trim()
+                val initBal = initBalEdit.text.toString().trim().toLongOrNull() ?: account.initialBalance
+                val kw = kwEdit.text.toString().trim().ifEmpty { name }
+                val note = autoNoteEdit.text.toString().trim()
+                LedgerStorage.updateAccount(activity, account.id, name, inst, initBal, kw, note)
+                onSaved()
+            }
+            .setNegativeButton("취소", null)
+            .show()
+    }
+
+    private fun showKeywordsDialog(activity: Activity, isDark: Boolean, account: AccountItem, onSaved: () -> Unit) {
+        val labelColor = if (isDark) Color.parseColor("#E5E7EB") else Color.parseColor("#374151")
+
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(CommonUi.dp(activity, 18), CommonUi.dp(activity, 14), CommonUi.dp(activity, 18), CommonUi.dp(activity, 10))
+        }
+        box.addView(TextView(activity).apply {
+            text = "알림/내역과 이 계좌를 연결할 키워드 (쉼표로 구분)"
+            textSize = CommonUi.sp(activity, 12f)
+            setTextColor(labelColor)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, 0, CommonUi.dp(activity, 6))
+        })
+        val kwEdit = EditText(activity).apply {
+            setText(account.keywords)
+            hint = "예: 생활비, 토뱅, 이정*"
+            CommonUi.styleDialogEditText(activity, this, isDark)
+        }
+        box.addView(kwEdit)
+
+        AlertDialog.Builder(activity, CommonUi.getDialogTheme(isDark))
+            .setTitle("키워드 수정")
+            .setView(box)
+            .setPositiveButton("저장") { _, _ ->
+                val kw = kwEdit.text.toString().trim().ifEmpty { account.name }
+                LedgerStorage.updateAccount(
+                    activity,
+                    account.id,
+                    account.name,
+                    account.institution,
+                    account.initialBalance,
+                    kw,
+                    account.autoTransferNote
+                )
+                onSaved()
+            }
+            .setNegativeButton("취소", null)
+            .show()
+    }
+}
