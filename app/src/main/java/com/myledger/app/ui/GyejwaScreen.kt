@@ -35,8 +35,12 @@ data class AccountCalculatedSummary(
     val balance: Long,
     val inflow: Long,
     val outflow: Long,
+    val pendingOutflow: Long,
+    val pendingCount: Int,
     val baseTimestamp: Long,
     val matchedRecords: List<JSONObject>,
+    val pendingRecords: List<JSONObject>,
+    val actualRecords: List<JSONObject>,
     val recordBalances: Map<String, RecordAccountBalance>
 )
 
@@ -45,6 +49,8 @@ object GyejwaScreen {
     private const val PREF_RULE_ACCOUNT_LINK = "ledger_fixed_rule_account_link_prefs"
     private const val KEY_LINK_MAP = "rule_to_account_id_map"
     private const val KEY_BASE_TS_MAP = "account_balance_base_ts_map"
+
+    private var detailFilterMode = "all"
 
     private fun loadJsonMap(context: Context, key: String): JSONObject {
         val prefs = context.getSharedPreferences(PREF_RULE_ACCOUNT_LINK, Context.MODE_PRIVATE)
@@ -132,11 +138,15 @@ object GyejwaScreen {
         if (savedAccId.isNotEmpty()) {
             return savedAccId == account.id
         }
-        val fromLower = rule.fromAccount.trim().lowercase(Locale.KOREA)
-        if (fromLower.isEmpty()) return false
+        val targetAccText = if (rule.actionType == "inc") {
+            rule.toAccount.ifBlank { rule.fromAccount }
+        } else {
+            rule.fromAccount
+        }.trim().lowercase(Locale.KOREA)
+        if (targetAccText.isEmpty()) return false
 
         val accTokens = extractAccountTokens(account)
-        return accTokens.any { tok -> fromLower.contains(tok) || tok.contains(fromLower) }
+        return accTokens.any { tok -> targetAccText.contains(tok) || tok.contains(targetAccText) }
     }
 
     fun resolveLinkedAccount(
@@ -202,7 +212,27 @@ object GyejwaScreen {
         val baseTs = getAccountBaseTimestamp(context, account.id)
         val matched = baseSummary.matchedRecords
 
-        val sortedAsc = matched.sortedWith(
+        val pendingRecords = mutableListOf<JSONObject>()
+        val actualFlowRecords = mutableListOf<JSONObject>()
+        var pendingOutflow = 0L
+
+        for (r in matched) {
+            val isPending = r.optBoolean("isPending", false)
+            val isCardSettled = r.optBoolean("cardSettled", false)
+            val rType = r.optString("type", "exp")
+            val amt = r.optLong("amount", 0L)
+
+            if (isPending) {
+                pendingRecords.add(r)
+                if (rType != "inc") {
+                    pendingOutflow += amt
+                }
+            } else if (!isCardSettled) {
+                actualFlowRecords.add(r)
+            }
+        }
+
+        val sortedAsc = actualFlowRecords.sortedWith(
             compareBy<JSONObject> { getRecordTimestamp(it) }
                 .thenBy { it.optString("id", "") }
         )
@@ -271,8 +301,12 @@ object GyejwaScreen {
             balance = currentBalance,
             inflow = inflow,
             outflow = outflow,
+            pendingOutflow = pendingOutflow,
+            pendingCount = pendingRecords.size,
             baseTimestamp = baseTs,
             matchedRecords = matched,
+            pendingRecords = pendingRecords,
+            actualRecords = actualFlowRecords,
             recordBalances = balanceMap
         )
     }
@@ -318,6 +352,7 @@ object GyejwaScreen {
         val incColor = if (isDark) Color.parseColor("#6495ED") else Color.parseColor("#2563EB")
         val expColor = if (isDark) Color.parseColor("#E56B6F") else Color.parseColor("#C83E4D")
         val trnColor = if (isDark) Color.parseColor("#A78BFA") else Color.parseColor("#7C3AED")
+        val amberColor = Color.parseColor("#F59E0B")
         val nf = NumberFormat.getNumberInstance(Locale.KOREA)
 
         val accounts = LedgerStorage.getAccounts(activity)
@@ -334,8 +369,12 @@ object GyejwaScreen {
                 textSecondary = textSecondary,
                 incColor = incColor,
                 expColor = expColor,
+                amberColor = amberColor,
                 nf = nf,
-                onBack = { onSelectAccount(null) },
+                onBack = {
+                    detailFilterMode = "all"
+                    onSelectAccount(null)
+                },
                 onOpenAutoTransfer = { onOpenAutoTransfer(activeAccount) },
                 onRefresh = onRefresh,
                 onRenderRecords = onRenderRecords
@@ -426,7 +465,10 @@ object GyejwaScreen {
                         layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                             if (columns > 1 && col == 0) rightMargin = CommonUi.dp(activity, 8)
                         }
-                        setOnClickListener { onSelectAccount(acc.id) }
+                        setOnClickListener {
+                            detailFilterMode = "all"
+                            onSelectAccount(acc.id)
+                        }
                     }
 
                     val topRow = LinearLayout(activity).apply {
@@ -461,6 +503,17 @@ object GyejwaScreen {
                         isSingleLine = true
                         setPadding(0, CommonUi.dp(activity, 6), 0, CommonUi.dp(activity, 4))
                     })
+
+                    if (summary.pendingOutflow > 0L) {
+                        val expectedBal = summary.balance - summary.pendingOutflow
+                        card.addView(TextView(activity).apply {
+                            text = "납부 예정 -${nf.format(summary.pendingOutflow)}원 (${summary.pendingCount}건) · 예상 ${nf.format(expectedBal)}원"
+                            setTextColor(amberColor)
+                            textSize = CommonUi.sp(activity, 11f)
+                            setTypeface(null, Typeface.BOLD)
+                            setPadding(0, 0, 0, CommonUi.dp(activity, 4))
+                        })
+                    }
 
                     if (summary.baseTimestamp > 0L) {
                         card.addView(TextView(activity).apply {
@@ -515,6 +568,7 @@ object GyejwaScreen {
         textSecondary: Int,
         incColor: Int,
         expColor: Int,
+        amberColor: Int,
         nf: NumberFormat,
         onBack: () -> Unit,
         onOpenAutoTransfer: () -> Unit,
@@ -610,6 +664,41 @@ object GyejwaScreen {
         })
         detailSummaryCard.addView(ioRow)
 
+        if (summary.pendingOutflow > 0L) {
+            val expectedBal = summary.balance - summary.pendingOutflow
+            val subBg = if (isDark) Color.parseColor("#2A2215") else Color.parseColor("#FEF3C7")
+            detailSummaryCard.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = CommonUi.roundBg(activity, subBg, 10)
+                setPadding(
+                    CommonUi.dp(activity, 12),
+                    CommonUi.dp(activity, 8),
+                    CommonUi.dp(activity, 12),
+                    CommonUi.dp(activity, 8)
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = CommonUi.dp(activity, 10) }
+
+                addView(TextView(activity).apply {
+                    text = "⏳ 납부 예정금 -${nf.format(summary.pendingOutflow)}원 (${summary.pendingCount}건 · 잔액 미차감)"
+                    setTextColor(amberColor)
+                    textSize = CommonUi.sp(activity, 12f)
+                    setTypeface(null, Typeface.BOLD)
+                    gravity = Gravity.CENTER
+                })
+                addView(TextView(activity).apply {
+                    text = "예정금 차감 후 예상 잔액: ${nf.format(expectedBal)}원"
+                    setTextColor(textPrimary)
+                    textSize = CommonUi.sp(activity, 11.5f)
+                    gravity = Gravity.CENTER
+                    setPadding(0, CommonUi.dp(activity, 2), 0, 0)
+                })
+            })
+        }
+
         detailSummaryCard.addView(TextView(activity).apply {
             text = "시작 잔액 ${nf.format(account.initialBalance)}원 · 적용 기준: ${formatBaseDateTimeLabel(summary.baseTimestamp)}"
             setTextColor(textSecondary)
@@ -627,8 +716,50 @@ object GyejwaScreen {
         })
         container.addView(detailSummaryCard)
 
+        if (summary.pendingCount > 0) {
+            val filterRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = CommonUi.dp(activity, 8) }
+            }
+            filterRow.addView(CommonUi.makePillButton(activity, isDark, "전체 (${summary.matchedRecords.size})", detailFilterMode == "all") {
+                detailFilterMode = "all"
+                onRefresh()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    rightMargin = CommonUi.dp(activity, 6)
+                }
+            })
+            filterRow.addView(CommonUi.makePillButton(activity, isDark, "납부 예정 (${summary.pendingCount})", detailFilterMode == "pending") {
+                detailFilterMode = "pending"
+                onRefresh()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    rightMargin = CommonUi.dp(activity, 6)
+                }
+            })
+            filterRow.addView(CommonUi.makePillButton(activity, isDark, "실제 입출금 (${summary.actualRecords.size})", detailFilterMode == "actual") {
+                detailFilterMode = "actual"
+                onRefresh()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            container.addView(filterRow)
+        } else {
+            detailFilterMode = "all"
+        }
+
+        val targetRecords = when (detailFilterMode) {
+            "pending" -> summary.pendingRecords
+            "actual" -> summary.actualRecords
+            else -> summary.matchedRecords
+        }
+
         container.addView(TextView(activity).apply {
-            text = "계좌 결제·이체 내역 ${summary.matchedRecords.size}건 (눌러서 세부 품목 · 수정)"
+            text = "계좌 결제·이체 내역 ${targetRecords.size}건 (눌러서 세부 품목 · 수정)"
             setTextColor(textSecondary)
             textSize = CommonUi.sp(activity, 12f)
             setTypeface(null, Typeface.BOLD)
@@ -636,7 +767,7 @@ object GyejwaScreen {
         })
 
         val singleAccountBalMap = summary.recordBalances.mapValues { listOf(it.value) }
-        onRenderRecords(container, summary.matchedRecords, singleAccountBalMap)
+        onRenderRecords(container, targetRecords, singleAccountBalMap)
     }
 
     private fun addBaseTimestampPickerSection(
