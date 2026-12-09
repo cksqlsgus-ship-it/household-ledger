@@ -215,7 +215,7 @@ object NotificationParser {
                 itemSummary = "",
                 totalQuantity = "",
                 amount = 0L,
-                cleanRawText = cleanedText
+                cleanRawText = rawCombined
             )
         }
 
@@ -274,7 +274,7 @@ object NotificationParser {
                 itemSummary = itemSummary,
                 totalQuantity = "1건",
                 amount = finalAmount,
-                cleanRawText = fixedCleaned,
+                cleanRawText = rawCombined,
                 itemsJson = itemsArr.toString()
             )
         }
@@ -294,7 +294,7 @@ object NotificationParser {
             itemSummary = "",
             totalQuantity = "",
             amount = amount,
-            cleanRawText = cleanedText
+            cleanRawText = rawCombined
         )
     }
 
@@ -695,7 +695,7 @@ object NotificationParser {
                     itemSummary = "",
                     totalQuantity = "",
                     amount = 0L,
-                    cleanRawText = cleanedText,
+                    cleanRawText = rawCombined,
                     itemsJson = "[]"
                 )
             )
@@ -752,11 +752,10 @@ object NotificationParser {
                     defaultCategory = resolvedCategory
                 )
                 itemCandidates.addAll(autoExtracted.candidates)
-                if (template.excludeExtractedItems && autoExtracted.consumedFragments.isNotEmpty()) {
-                    workingText = removeFragments(
+                if (template.excludeExtractedItems && autoExtracted.consumedLineIndices.isNotEmpty()) {
+                    workingText = removeLinesByIndex(
                         source = workingText,
-                        fragments = autoExtracted.consumedFragments,
-                        extractedAmounts = autoExtracted.candidates.map { it.amount }
+                        consumedLineIndices = autoExtracted.consumedLineIndices
                     )
                 }
                 return
@@ -1067,7 +1066,7 @@ object NotificationParser {
                 itemSummary = itemSummary,
                 totalQuantity = totalQuantity,
                 amount = amount,
-                cleanRawText = cleanedText,
+                cleanRawText = rawCombined,
                 itemsJson = itemsArr.toString(),
                 parsedTimestamp = customTs,
                 parsedDateLabel = customDateLabel
@@ -1077,7 +1076,7 @@ object NotificationParser {
 
     private data class MultiItemPositionedResult(
         val candidates: List<ItemCandidate>,
-        val consumedFragments: List<String>
+        val consumedLineIndices: Set<Int>
     )
 
     private fun extractIntegerValue(text: String): Int {
@@ -1105,8 +1104,8 @@ object NotificationParser {
         defaultCategory: String
     ): MultiItemPositionedResult {
         val candidates = mutableListOf<ItemCandidate>()
-        val fragments = mutableListOf<String>()
-        if (source.isBlank()) return MultiItemPositionedResult(candidates, fragments)
+        val consumedLines = mutableSetOf<Int>()
+        if (source.isBlank()) return MultiItemPositionedResult(candidates, consumedLines)
 
         val labelOnlyWords = setOf(
             "결제 정보",
@@ -1135,9 +1134,14 @@ object NotificationParser {
         )
 
         var candidateName = ""
+        var candidateNameIdx = -1
         var candidateQty = 1
+        var candidateQtyIdx = -1
+        var lastConfirmedItem: ItemCandidate? = null
+        var lastConfirmedNonEmptyIdx = -1
 
-        for (rawLine in source.split("\n")) {
+        val allLines = source.split("\n")
+        for ((lineIdx, rawLine) in allLines.withIndex()) {
             val line = rawLine.trim()
             if (line.isEmpty()) continue
 
@@ -1151,7 +1155,11 @@ object NotificationParser {
 
             if (labelOnlyWords.contains(line) || labelOnlyWords.any { line.startsWith("$it:") || line.startsWith("$it：") }) {
                 candidateName = ""
+                candidateNameIdx = -1
                 candidateQty = 1
+                candidateQtyIdx = -1
+                lastConfirmedItem = null
+                lastConfirmedNonEmptyIdx = -1
                 continue
             }
 
@@ -1164,67 +1172,69 @@ object NotificationParser {
             if (hasMoney) {
                 val amt = extractFirstNumber(line)
                 if (amt > 0L && candidateName.isNotEmpty()) {
-                    candidates.add(ItemCandidate(candidateName, candidateQty.coerceAtLeast(1), amt, defaultCategory))
-                    fragments.add(candidateName)
-                    fragments.add(line)
+                    val item = ItemCandidate(candidateName, candidateQty.coerceAtLeast(1), amt, defaultCategory)
+                    candidates.add(item)
+                    if (candidateNameIdx >= 0) consumedLines.add(candidateNameIdx)
+                    if (candidateQtyIdx >= 0) consumedLines.add(candidateQtyIdx)
+                    consumedLines.add(lineIdx)
+                    lastConfirmedItem = item
+                    lastConfirmedNonEmptyIdx = lineIdx
                     candidateName = ""
+                    candidateNameIdx = -1
                     candidateQty = 1
+                    candidateQtyIdx = -1
+                } else if (amt > 0L && candidateName.isEmpty() && lastConfirmedItem != null && lastConfirmedNonEmptyIdx >= 0) {
+                    val expectedTotal = lastConfirmedItem.amount * lastConfirmedItem.qty.coerceAtLeast(1)
+                    if (amt == lastConfirmedItem.amount || amt == expectedTotal) {
+                        lastConfirmedItem.amount = amt
+                        consumedLines.add(lineIdx)
+                        lastConfirmedNonEmptyIdx = lineIdx
+                    } else {
+                        lastConfirmedItem = null
+                        lastConfirmedNonEmptyIdx = -1
+                    }
                 }
-            } else if (isQtyOnlyLine) {
-                val q = extractQuantityFromText(line)
-                if (q in 1..999) candidateQty = q
-                fragments.add(line)
-            } else if (isPureIntegerLine) {
-                val q = line.replace("+", "").toIntOrNull() ?: 0
+            } else if (isQtyOnlyLine || isPureIntegerLine) {
+                val q = if (isPureIntegerLine) {
+                    line.replace("+", "").toIntOrNull() ?: 0
+                } else {
+                    extractQuantityFromText(line)
+                }
                 if (q in 1..999) {
-                    candidateQty = q
-                    fragments.add(line)
+                    if (candidateName.isEmpty() && lastConfirmedItem != null && lastConfirmedNonEmptyIdx >= 0) {
+                        lastConfirmedItem.qty = q
+                        consumedLines.add(lineIdx)
+                        lastConfirmedNonEmptyIdx = lineIdx
+                    } else {
+                        candidateQty = q
+                        candidateQtyIdx = lineIdx
+                    }
                 }
             } else if (!isPureNumber) {
                 candidateName = line
+                candidateNameIdx = lineIdx
                 candidateQty = extractQuantityFromText(line)
+                candidateQtyIdx = -1
+                lastConfirmedItem = null
+                lastConfirmedNonEmptyIdx = -1
             }
         }
 
-        return MultiItemPositionedResult(candidates, fragments)
+        return MultiItemPositionedResult(candidates, consumedLines)
     }
 
-    private fun removeFragments(
+    private fun removeLinesByIndex(
         source: String,
-        fragments: List<String>,
-        extractedAmounts: List<Long> = emptyList()
+        consumedLineIndices: Set<Int>
     ): String {
-        val fragList = fragments.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        val nf = NumberFormat.getNumberInstance(Locale.KOREA)
-        val amtTokens = extractedAmounts
-            .filter { it > 0L }
-            .flatMap { amt ->
-                val formatted = nf.format(amt)
-                listOf("${formatted}원", formatted, "${amt}원", amt.toString())
-            }
-            .distinct()
-
-        if (fragList.isEmpty() && amtTokens.isEmpty()) return source.trim()
-
-        var updated = source
-        for (frag in fragList) {
-            updated = updated.replace(frag, "", ignoreCase = true)
-        }
-        for (tok in amtTokens) {
-            updated = updated.replace(tok, "", ignoreCase = true)
-        }
-
-        val cleanedLines = updated.lineSequence()
+        if (consumedLineIndices.isEmpty()) return source.trim()
+        val remaining = source.split("\n")
+            .filterIndexed { idx, _ -> !consumedLineIndices.contains(idx) }
             .map { it.replace(Regex("[ \\t]+"), " ").trim() }
             .filter { it.isNotEmpty() }
             .filterNot { it == ":" || it == "：" || it == "-" || it == "•" }
-            .toList()
 
-        return if (cleanedLines.isNotEmpty()) {
-            cleanedLines.joinToString("\n")
-        } else {
-            ""
-        }
+        return remaining.joinToString("\n")
     }
 
     private fun stripAmountStrings(text: String): String {
@@ -1286,17 +1296,34 @@ object NotificationParser {
         if (text.isBlank()) return null
         val lowerText = text.lowercase(Locale.KOREA)
 
+        var bestTemplate: ParserTemplate? = null
+        var bestTokenCount = -1
+        var bestCharLength = -1
+
         for (tpl in templates) {
             val includeGroups = splitIncludeWordGroups(tpl.includeWords)
             if (includeGroups.isEmpty()) continue
-            val anyGroupMatched = includeGroups.any { group ->
+
+            val matchedGroups = includeGroups.filter { group ->
                 group.all { token -> lowerText.contains(token.lowercase(Locale.KOREA)) }
             }
-            if (!anyGroupMatched) continue
+            if (matchedGroups.isEmpty()) continue
 
-            return tpl
+            val groupBestCount = matchedGroups.maxOf { it.size }
+            val groupBestChars = matchedGroups
+                .filter { it.size == groupBestCount }
+                .maxOf { grp -> grp.sumOf { it.length } }
+
+            if (
+                groupBestCount > bestTokenCount ||
+                (groupBestCount == bestTokenCount && groupBestChars > bestCharLength)
+            ) {
+                bestTemplate = tpl
+                bestTokenCount = groupBestCount
+                bestCharLength = groupBestChars
+            }
         }
-        return null
+        return bestTemplate
     }
 
     private fun findMatchingFixedExpense(fixedList: List<FixedExpenseItem>, text: String): FixedExpenseItem? {
