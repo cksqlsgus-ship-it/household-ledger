@@ -507,6 +507,7 @@ class MainActivity : Activity() {
             if (recordId.isEmpty()) continue
 
             val hay = listOf(
+                obj.optString("title", ""),
                 obj.optString("merchant", ""),
                 obj.optString("desc", ""),
                 obj.optString("fromAccount", ""),
@@ -1416,6 +1417,7 @@ class MainActivity : Activity() {
 
             val type = obj.optString("type", "exp")
             val category = obj.optString("category", "기타")
+            val recTitle = obj.optString("title", "")
             val merchant = obj.optString("merchant", obj.optString("desc", ""))
             val fromAcc = obj.optString("fromAccount", "")
             val toAcc = obj.optString("toAccount", "")
@@ -1426,7 +1428,7 @@ class MainActivity : Activity() {
             val itemsJson = obj.optString("itemsJson", "[]")
 
             if (queryLower.isNotEmpty()) {
-                val searchable = "$merchant $fromAcc $toAcc $item $category $raw $date $itemsJson".lowercase(Locale.KOREA)
+                val searchable = "$recTitle $merchant $fromAcc $toAcc $item $category $raw $date $itemsJson".lowercase(Locale.KOREA)
                 if (!searchable.contains(queryLower)) continue
             }
 
@@ -1631,6 +1633,9 @@ class MainActivity : Activity() {
 
         renderRecordCards(container, filteredList, bgCard, textSecondary, incColor, expColor, trnColor, nf, compact = false)
     }
+
+    // ===== [여기까지 1/2 끝 · 바로 아래 줄에 2/2 코드를 이어서 붙여넣으세요] =====
+    // ===== [여기서부터 2/2 시작] =====
 
     private fun renderCombinedAnalysisTab(isDark: Boolean) {
         val bgSidebar = if (isDark) Color.parseColor("#141414") else Color.parseColor("#EAEAEF")
@@ -2014,7 +2019,7 @@ class MainActivity : Activity() {
                 })
 
                 legRow.addView(TextView(this).apply {
-                    text = "${nf.format(slice.value.toLong())}원"
+                    text = "${nf.format(slice.value)}원"
                     setTextColor(textSecondary)
                     textSize = sp(12f)
                     setTypeface(null, Typeface.BOLD)
@@ -2441,7 +2446,6 @@ class MainActivity : Activity() {
             return edit
         }
 
-        // 1. 기본 조건 및 기간 카드
         val basicCard = makeCard()
         basicCard.addView(TextView(this).apply {
             text = "1. 기본 조건 및 정기 기간"
@@ -2465,7 +2469,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
         }
         val initTypeIdx = if (existing == null) 0 else if (existing.actionType == "trn") 0 else 1
-        val typeSpinner = makeThemedSpinner(this, isDark, listOf("⇄ (이체)", "- (지출)"), initTypeIdx).apply {
+        val typeSpinner = makeThemedSpinner(isDark, listOf("⇄ (이체)", "- (지출)"), initTypeIdx).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 rightMargin = dp(6)
             }
@@ -2473,7 +2477,7 @@ class MainActivity : Activity() {
         val defaultCatForNew = "이체/계좌이동"
         val initCatName = existing?.category?.ifBlank { defaultCatForNew } ?: defaultCatForNew
         val initCatIdx = NotificationParser.CATEGORIES.indexOf(initCatName).coerceAtLeast(0)
-        val catSpinner = makeThemedSpinner(this, isDark, NotificationParser.CATEGORIES, initCatIdx).apply {
+        val catSpinner = makeThemedSpinner(isDark, NotificationParser.CATEGORIES, initCatIdx).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f)
         }
         typeRow.addView(typeSpinner)
@@ -2550,7 +2554,6 @@ class MainActivity : Activity() {
         basicCard.addView(rangeRow)
         box.addView(basicCard)
 
-        // 2. 템플릿 자동 입력 프리셋 카드
         val presetCard = makeCard()
         presetCard.addView(TextView(this).apply {
             text = "2. 계좌 · 금액 프리셋 (자동 입력 및 원클릭 기록용)"
@@ -2587,7 +2590,6 @@ class MainActivity : Activity() {
         )
         box.addView(presetCard)
 
-        // 3. 템플릿 매칭 조건 카드 (다중 포함 단어 그룹 지원)
         val matchCard = makeCard()
         matchCard.addView(TextView(this).apply {
             text = "3. 알림 · 이메일 자동 인식 조건 (템플릿 매칭)"
@@ -3771,9 +3773,10 @@ class MainActivity : Activity() {
             "TIME" to "TIME",
             "알림시간" to "TIME",
             "시간" to "TIME",
+            "TITLE" to "TITLE",
+            "제목" to "TITLE",
             "MERCHANT" to "MERCHANT",
             "결제처" to "MERCHANT",
-            "제목" to "MERCHANT",
             "FROM_ACCOUNT" to "FROM_ACCOUNT",
             "보낸곳" to "FROM_ACCOUNT",
             "결제수단" to "FROM_ACCOUNT",
@@ -3799,6 +3802,7 @@ class MainActivity : Activity() {
             "AMOUNT" to "총금액",
             "QUANTITY" to "총수량",
             "TIME" to "알림시간",
+            "TITLE" to "제목",
             "MERCHANT" to "결제처",
             "FROM_ACCOUNT" to "보낸곳",
             "TO_ACCOUNT" to "받는곳"
@@ -3835,7 +3839,7 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
             })
             addView(TextView(this@MainActivity).apply {
-                text = "${nf.format((totalInc - totalExp).toLong())}원"
+                text = "${nf.format(totalInc - totalExp)}원"
                 setTextColor(textPrimary)
                 textSize = sp(if (compact) 21f else 25f)
                 setTypeface(null, Typeface.BOLD)
@@ -3848,14 +3852,14 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
             }
             row.addView(TextView(this@MainActivity).apply {
-                text = "+${nf.format(totalInc.toLong())}원"
+                text = "+${nf.format(totalInc)}원"
                 setTextColor(incColor)
                 textSize = sp(if (compact) 12f else 14f)
                 setTypeface(null, Typeface.BOLD)
                 setPadding(dp(8), 0, dp(8), 0)
             })
             row.addView(TextView(this@MainActivity).apply {
-                text = "-${nf.format(totalExp.toLong())}원"
+                text = "-${nf.format(totalExp)}원"
                 setTextColor(expColor)
                 textSize = sp(if (compact) 12f else 14f)
                 setTypeface(null, Typeface.BOLD)
@@ -3863,7 +3867,7 @@ class MainActivity : Activity() {
             })
             if (totalTrn > 0L) {
                 row.addView(TextView(this@MainActivity).apply {
-                    text = "⇄${nf.format(totalTrn.toLong())}원"
+                    text = "⇄${nf.format(totalTrn)}원"
                     setTextColor(trnColor)
                     textSize = sp(if (compact) 12f else 14f)
                     setTypeface(null, Typeface.BOLD)
@@ -3993,7 +3997,7 @@ class MainActivity : Activity() {
                 setPadding(dp(8), 0, 0, 0)
             }
             rightCol.addView(TextView(this).apply {
-                text = "$sign${nf.format(amount.toLong())}원"
+                text = "$sign${nf.format(amount)}원"
                 setTextColor(entryColor)
                 textSize = sp(if (compact) 13.5f else 15.5f)
                 setTypeface(null, Typeface.BOLD)
@@ -4689,234 +4693,4 @@ class MainActivity : Activity() {
         scroll.addView(container)
 
         AlertDialog.Builder(this, getDialogTheme(isDark))
-            .setTitle("1회 결제 상세 및 세부 품목 정리")
-            .setView(scroll)
-            .setPositiveButton("저장") { _, _ ->
-                val newType = when (typeSpinner.selectedItemPosition) {
-                    1 -> "inc"
-                    2 -> "trn"
-                    else -> "exp"
-                }
-                var newCat = catSpinner.selectedItem.toString()
-                val newFrom = fromEdit.text.toString().trim()
-                val newTo = toEdit.text.toString().trim()
-                var newMerchant = merchantEdit.text.toString().trim().ifEmpty { oldMerchant }
-                if (newType == "trn" && (newFrom != oldFrom || newTo != oldTo) && (newFrom.isNotEmpty() || newTo.isNotEmpty())) {
-                    if (newMerchant.contains("→") || newMerchant.matches(Regex("^[0-9\\-]+$"))) {
-                        newMerchant = "${newFrom.ifEmpty { "출금" }} → ${newTo.ifEmpty { "입금" }}"
-                    }
-                }
-
-                val collectedItems = mutableListOf<SubItemDraft>()
-                for (q in itemEditsList) {
-                    val iName = q.nameEdit.text.toString().trim()
-                    val iQty = q.qtyEdit.text.toString().trim().toIntOrNull()?.coerceAtLeast(1) ?: 1
-                    val iCat = q.catSpinner.selectedItem.toString()
-                    val iAmt = q.amtEdit.text.toString().trim().toLongOrNull() ?: 0L
-                    if (iName.isNotEmpty() || iAmt > 0L) {
-                        collectedItems.add(SubItemDraft(iName.ifEmpty { "세부 품목" }, iQty, iAmt, iCat))
-                    }
-                }
-
-                if (collectedItems.isNotEmpty()) {
-                    newCat = collectedItems.map { it.category }.distinct().joinToString("·")
-                }
-
-                val newItemsJson = serializeSubItems(collectedItems)
-                val newItemText = if (collectedItems.isNotEmpty()) formatSubItemsSummary(collectedItems) else ""
-                val newQtyText = if (collectedItems.isNotEmpty()) {
-                    val totalQty = collectedItems.sumOf { it.qty.coerceAtLeast(1) }
-                    "${totalQty}개"
-                } else {
-                    recordObj.optString("quantity", "")
-                }
-                val newAmt = amtEdit.text.toString().trim().toLongOrNull() ?: oldAmt
-                val newRaw = rawEdit.text.toString().trim()
-
-                LedgerStorage.updateRecord(
-                    context = this,
-                    id = recordId,
-                    type = newType,
-                    category = newCat,
-                    merchant = newMerchant,
-                    fromAccount = newFrom,
-                    toAccount = newTo,
-                    item = newItemText,
-                    quantity = newQtyText,
-                    amount = newAmt,
-                    raw = newRaw,
-                    imagePath = pendingImagePath,
-                    dateStr = editedDateStr,
-                    timestamp = editedTimestamp,
-                    itemsJson = newItemsJson,
-                    title = titleEdit.text.toString().trim()
-                )
-                dialogImageView = null
-                refreshUI()
-            }
-            .setNeutralButton("삭제") { _, _ ->
-                LedgerStorage.deleteRecordById(this, recordId)
-                dialogImageView = null
-                refreshUI()
-            }
-            .setNegativeButton("취소") { _, _ ->
-                dialogImageView = null
-            }
-            .show()
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (resultCode != RESULT_OK) return
-        val uri: Uri = data?.data ?: return
-
-        if (requestCode == REQ_PICK_IMAGE) {
-            try {
-                contentResolver.openInputStream(uri)?.use { input ->
-                    val bmp = BitmapFactory.decodeStream(input)
-                    if (bmp != null) {
-                        val savedPath = LedgerStorage.saveBitmapToFile(this, bmp)
-                        if (savedPath.isNotEmpty()) {
-                            pendingImagePath = savedPath
-                            dialogImageView?.setImageBitmap(bmp)
-                            dialogImageView?.visibility = View.VISIBLE
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-            }
-        }
-        if (requestCode == REQ_IMPORT_TEMPLATE_JSON) {
-            try {
-                val text = contentResolver.openInputStream(uri)
-                    ?.bufferedReader()
-                    ?.use { it.readText() }
-                    .orEmpty()
-                importTemplatesFromJsonText(text)
-            } catch (e: Exception) {
-                Toast.makeText(this, "파일 읽기 실패: ${e.message}", Toast.LENGTH_LONG).show()
-            }
-        }
-    }
-
-    private val REQ_IMPORT_TEMPLATE_JSON = 9101
-
-    private fun showImportTemplateDialog() {
-        val isDark = LedgerStorage.isDarkMode(this)
-        val edit = EditText(this).apply {
-            hint = "여기에 템플릿 JSON 코드를 붙여넣거나 아래에서 파일을 선택하세요."
-            minLines = 6
-            gravity = Gravity.TOP or Gravity.START
-            textSize = sp(12f)
-            styleDialogEditText(this, isDark)
-        }
-
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(8))
-            addView(edit)
-        }
-
-        AlertDialog.Builder(this, getDialogTheme(isDark))
-            .setTitle("양식 규칙 (템플릿) 가져오기")
-            .setView(box)
-            .setPositiveButton("붙여넣기 적용") { _, _ ->
-                importTemplatesFromJsonText(edit.text.toString())
-            }
-            .setNeutralButton("파일에서 불러오기") { _, _ ->
-                val intent = android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT).apply {
-                    addCategory(android.content.Intent.CATEGORY_OPENABLE)
-                    type = "*/*"
-                }
-                startActivityForResult(intent, REQ_IMPORT_TEMPLATE_JSON)
-            }
-            .setNegativeButton("취소", null)
-            .show()
-    }
-
-    private fun importTemplatesFromJsonText(rawJson: String) {
-        val trimmed = rawJson.trim()
-        if (trimmed.isEmpty()) {
-            Toast.makeText(this, "JSON 내용이 비어 있습니다.", Toast.LENGTH_SHORT).show()
-            return
-        }
-        try {
-            val arr = if (trimmed.startsWith("[")) {
-                org.json.JSONArray(trimmed)
-            } else {
-                org.json.JSONArray().put(org.json.JSONObject(trimmed))
-            }
-
-            var added = 0
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val name = obj.optString("name", "").trim()
-                val includeWords = obj.optString("includeWords", "").trim()
-                if (name.isEmpty() || includeWords.isEmpty()) continue
-
-                val tpl = ParserTemplate(
-                    id = "",
-                    name = name,
-                    includeWords = includeWords,
-                    excludeWords = obj.optString("excludeWords", ""),
-                    itemExcludeWords = obj.optString("itemExcludeWords", ""),
-                    itemNameIgnoreWords = obj.optString("itemNameIgnoreWords", ""),
-                    actionType = obj.optString("actionType", "exp"),
-                    category = obj.optString("category", "기타"),
-                    multiItemEnabled = obj.optBoolean("multiItemEnabled", true),
-                    multiItemBlockEnd = obj.optString("multiItemBlockEnd", ""),
-                    excludeExtractedItems = obj.optBoolean("excludeExtractedItems", true),
-                    extractionOrder = obj.optString("extractionOrder", ""),
-                    titleMode = obj.optString("titleMode", "AUTO"),
-                    titleValue = obj.optString("titleValue", ""),
-                    titleStart = obj.optString("titleStart", ""),
-                    titleEnd = obj.optString("titleEnd", ""),
-                    merchantMode = obj.optString("merchantMode", "AUTO"),
-                    merchantValue = obj.optString("merchantValue", ""),
-                    merchantStart = obj.optString("merchantStart", ""),
-                    merchantEnd = obj.optString("merchantEnd", ""),
-                    fromAccountMode = obj.optString("fromAccountMode", "AUTO"),
-                    fromAccountValue = obj.optString("fromAccountValue", ""),
-                    fromAccountStart = obj.optString("fromAccountStart", ""),
-                    fromAccountEnd = obj.optString("fromAccountEnd", ""),
-                    toAccountMode = obj.optString("toAccountMode", "AUTO"),
-                    toAccountValue = obj.optString("toAccountValue", ""),
-                    toAccountStart = obj.optString("toAccountStart", ""),
-                    toAccountEnd = obj.optString("toAccountEnd", ""),
-                    itemMode = obj.optString("itemMode", "AUTO"),
-                    itemValue = obj.optString("itemValue", ""),
-                    itemStart = obj.optString("itemStart", ""),
-                    itemEnd = obj.optString("itemEnd", ""),
-                    itemQuantityMode = obj.optString("itemQuantityMode", "AUTO"),
-                    itemQuantityValue = obj.optString("itemQuantityValue", ""),
-                    itemQuantityStart = obj.optString("itemQuantityStart", ""),
-                    itemQuantityEnd = obj.optString("itemQuantityEnd", ""),
-                    itemAmountMode = obj.optString("itemAmountMode", "AUTO"),
-                    itemAmountValue = obj.optString("itemAmountValue", ""),
-                    itemAmountStart = obj.optString("itemAmountStart", ""),
-                    itemAmountEnd = obj.optString("itemAmountEnd", ""),
-                    amountMode = obj.optString("amountMode", "FIRST"),
-                    amountValue = obj.optString("amountValue", ""),
-                    amountStart = obj.optString("amountStart", ""),
-                    amountEnd = obj.optString("amountEnd", ""),
-                    quantityMode = obj.optString("quantityMode", "AUTO"),
-                    quantityValue = obj.optString("quantityValue", ""),
-                    quantityStart = obj.optString("quantityStart", ""),
-                    quantityEnd = obj.optString("quantityEnd", ""),
-                    timeMode = obj.optString("timeMode", "AUTO"),
-                    timeValue = obj.optString("timeValue", ""),
-                    timeStart = obj.optString("timeStart", ""),
-                    timeEnd = obj.optString("timeEnd", "")
-                )
-                LedgerStorage.addParserTemplate(this, tpl)
-                added++
-            }
-
-            refreshUI()
-            Toast.makeText(this, "양식 규칙 ${added}건을 가져왔습니다.", Toast.LENGTH_SHORT).show()
-        } catch (e: Exception) {
-            Toast.makeText(this, "JSON 형식이 올바르지 않습니다: ${e.message}", Toast.LENGTH_LONG).show()
-        }
-    }
-}
+            .
