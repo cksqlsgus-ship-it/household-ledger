@@ -359,10 +359,10 @@ object NotificationParser {
             val y = ymdMatch.groups[1]?.value?.toIntOrNull()
             val m = ymdMatch.groups[2]?.value?.toIntOrNull()
             val d = ymdMatch.groups[3]?.value?.toIntOrNull()
-            if (y != null && m in 1..12 && d in 1..31) {
+            if (y != null && m != null && d != null && m in 1..12 && d in 1..31) {
                 year = y
-                month = m!! - 1
-                day = d!!
+                month = m - 1
+                day = d
                 hasDate = true
             }
         } else {
@@ -370,9 +370,9 @@ object NotificationParser {
             if (mdMatch != null) {
                 val m = mdMatch.groups[1]?.value?.toIntOrNull()
                 val d = mdMatch.groups[2]?.value?.toIntOrNull()
-                if (m in 1..12 && d in 1..31) {
-                    month = m!! - 1
-                    day = d!!
+                if (m != null && d != null && m in 1..12 && d in 1..31) {
+                    month = m - 1
+                    day = d
                     hasDate = true
                 }
             }
@@ -706,6 +706,7 @@ object NotificationParser {
         } else {
             cleanedText
         }
+        val itemExcludedSnapshot = workingText
         val classificationSource = cleanedText
 
         val itemCandidates = mutableListOf<ItemCandidate>()
@@ -1052,7 +1053,7 @@ object NotificationParser {
 
         return TemplatePreviewResult(
             cleanedText = cleanedText,
-            itemExcludedText = classificationSource,
+            itemExcludedText = itemExcludedSnapshot,
             remainingTextAfterItems = workingText,
             parsed = ParsedEntry(
                 shouldSave = canSave,
