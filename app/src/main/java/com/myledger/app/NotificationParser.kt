@@ -15,6 +15,88 @@ enum class FilterDecision {
     UNMATCHED
 }
 
+data class FixedRuleMeta(
+    val enabled: Boolean = true,
+    val cycle: String = "MONTHLY",
+    val payMonth: Int = 1,
+    val payHour: Int = 9,
+    val payMinute: Int = 0
+)
+
+object FixedRuleMetaStore {
+    private const val PREF_NAME = "ledger_fixed_rule_meta_prefs"
+    private const val KEY_JSON = "fixed_rule_meta_map"
+
+    private fun loadMap(context: Context): JSONObject {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_JSON, "{}").orEmpty()
+        return try {
+            JSONObject(raw)
+        } catch (_: Exception) {
+            JSONObject()
+        }
+    }
+
+    private fun saveMap(context: Context, map: JSONObject) {
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_JSON, map.toString()).apply()
+    }
+
+    private fun normalizeCycle(raw: String): String {
+        return when (raw.trim().uppercase(Locale.KOREA)) {
+            "DAILY" -> "DAILY"
+            "YEARLY" -> "YEARLY"
+            else -> "MONTHLY"
+        }
+    }
+
+    fun getMeta(context: Context, ruleId: String): FixedRuleMeta {
+        if (ruleId.isBlank()) return FixedRuleMeta()
+        val map = loadMap(context)
+        val obj = map.optJSONObject(ruleId) ?: return FixedRuleMeta()
+        val enabled = obj.optBoolean("enabled", true)
+        val cycle = normalizeCycle(obj.optString("cycle", "MONTHLY"))
+        val payMonth = obj.optInt("payMonth", 1).coerceIn(1, 12)
+        val payHour = obj.optInt("payHour", 9).coerceIn(0, 23)
+        val payMinute = obj.optInt("payMinute", 0).coerceIn(0, 59)
+        return FixedRuleMeta(
+            enabled = enabled,
+            cycle = cycle,
+            payMonth = payMonth,
+            payHour = payHour,
+            payMinute = payMinute
+        )
+    }
+
+    fun saveMeta(context: Context, ruleId: String, meta: FixedRuleMeta) {
+        if (ruleId.isBlank()) return
+        val map = loadMap(context)
+        val obj = JSONObject().apply {
+            put("enabled", meta.enabled)
+            put("cycle", normalizeCycle(meta.cycle))
+            put("payMonth", meta.payMonth.coerceIn(1, 12))
+            put("payHour", meta.payHour.coerceIn(0, 23))
+            put("payMinute", meta.payMinute.coerceIn(0, 59))
+        }
+        map.put(ruleId, obj)
+        saveMap(context, map)
+    }
+
+    fun setEnabled(context: Context, ruleId: String, enabled: Boolean) {
+        val cur = getMeta(context, ruleId)
+        saveMeta(context, ruleId, cur.copy(enabled = enabled))
+    }
+
+    fun removeMeta(context: Context, ruleId: String) {
+        if (ruleId.isBlank()) return
+        val map = loadMap(context)
+        if (map.has(ruleId)) {
+            map.remove(ruleId)
+            saveMap(context, map)
+        }
+    }
+}
+
 data class ParsedEntry(
     val shouldSave: Boolean,
     val type: String,
@@ -184,8 +266,10 @@ object NotificationParser {
             }
         }
 
-        val fixedList = LedgerStorage.getFixedExpenses(context)
-        if (findMatchingFixedExpense(fixedList, text) != null) {
+        val activeFixedList = LedgerStorage.getFixedExpenses(context).filter {
+            FixedRuleMetaStore.getMeta(context, it.id).enabled
+        }
+        if (findMatchingFixedExpense(activeFixedList, text) != null) {
             return FilterDecision.PASS
         }
 
@@ -289,8 +373,10 @@ object NotificationParser {
         }
 
         val classifyRule = findMatchingClassifyRule(rules, rawCombined, cleanedText)
-        val fixedList = LedgerStorage.getFixedExpenses(context)
-        val matchedFixed = findMatchingFixedExpense(fixedList, rawCombined)
+        val activeFixedList = LedgerStorage.getFixedExpenses(context).filter {
+            FixedRuleMetaStore.getMeta(context, it.id).enabled
+        }
+        val matchedFixed = findMatchingFixedExpense(activeFixedList, rawCombined)
 
         if (matchedTemplate != null) {
             val exec = executeTemplatePipeline(
