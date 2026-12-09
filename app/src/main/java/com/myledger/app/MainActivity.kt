@@ -1088,7 +1088,7 @@ class MainActivity : Activity() {
                                 refreshUI()
                             },
                             onRefresh = { refreshUI() },
-                            onRenderRecords = { target, list ->
+                            onRenderRecords = { target, list, balMap ->
                                 renderRecordCards(
                                     target,
                                     list,
@@ -1098,7 +1098,8 @@ class MainActivity : Activity() {
                                     expColor,
                                     trnColor,
                                     NumberFormat.getNumberInstance(Locale.KOREA),
-                                    compact = false
+                                    compact = false,
+                                    recordBalanceMap = balMap
                                 )
                             }
                         )
@@ -1329,18 +1330,7 @@ class MainActivity : Activity() {
     }
 
     private fun getRecordTimestamp(obj: JSONObject): Long {
-        val ts = obj.optLong("timestamp", 0L)
-        if (ts > 0L) return ts
-        val idTs = obj.optString("id", "").toLongOrNull()
-        if (idTs != null && idTs > 1_000_000_000_000L) return idTs
-        val dateStr = obj.optString("date", "")
-        return try {
-            val year = Calendar.getInstance().get(Calendar.YEAR)
-            val parsed = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.KOREA).parse("$year/$dateStr")
-            parsed?.time ?: 0L
-        } catch (_: Exception) {
-            0L
-        }
+        return GyejwaScreen.getRecordTimestamp(obj)
     }
 
     private fun isWithinPeriod(obj: JSONObject): Boolean {
@@ -1830,7 +1820,8 @@ class MainActivity : Activity() {
             setPadding(dp(4), dp(12), dp(4), dp(6))
         })
 
-        renderRecordCards(container, filteredList, bgCard, textSecondary, incColor, expColor, trnColor, nf, compact = false)
+        val allBalMap = GyejwaScreen.computeAllAccountRecordBalances(this)
+        renderRecordCards(container, filteredList, bgCard, textSecondary, incColor, expColor, trnColor, nf, compact = false, recordBalanceMap = allBalMap)
     }
 
     private fun renderCombinedAnalysisTab(isDark: Boolean) {
@@ -2211,7 +2202,8 @@ class MainActivity : Activity() {
             setPadding(dp(2), dp(12), dp(2), dp(6))
         })
 
-        renderRecordCards(rightContent, targetRecords, bgCard, textSecondary, incColor, expColor, trnColor, nf, compact = true)
+        val allBalMap = GyejwaScreen.computeAllAccountRecordBalances(this)
+        renderRecordCards(rightContent, targetRecords, bgCard, textSecondary, incColor, expColor, trnColor, nf, compact = true, recordBalanceMap = allBalMap)
 
         rightScroll.addView(rightContent)
         splitRoot.addView(rightScroll)
@@ -2627,7 +2619,7 @@ class MainActivity : Activity() {
                 fe.fromAccount.isNotEmpty() && fe.merchant.isNotEmpty() ->
                     "경로: ${fe.fromAccount} → ${fe.merchant}"
                 fe.fromAccount.isNotEmpty() ->
-                    "출금/결제수단: ${fe.fromAccount}"
+                    "출금/결제 통장: ${fe.fromAccount}"
                 fe.toAccount.isNotEmpty() ->
                     "입금 계좌: ${fe.toAccount}"
                 fe.merchant.isNotEmpty() && fe.merchant != fe.title ->
@@ -2806,6 +2798,12 @@ class MainActivity : Activity() {
     // ===== [3/4 시작] =====
 
     private fun showFixedExpenseTemplateDialog(existing: FixedExpenseItem?, defaultAccount: AccountItem? = null) {
+        val accounts = LedgerStorage.getAccounts(this)
+        if (accounts.isEmpty()) {
+            Toast.makeText(this, "먼저 [계좌 목록]에서 통장을 하나 이상 추가해 주세요.", Toast.LENGTH_LONG).show()
+            return
+        }
+
         val isDark = LedgerStorage.isDarkMode(this)
         val labelColor = if (isDark) Color.parseColor("#F5F5F7") else Color.parseColor("#111827")
         val secColor = if (isDark) Color.parseColor("#98989D") else Color.parseColor("#6B7280")
@@ -2813,9 +2811,8 @@ class MainActivity : Activity() {
         val subCardBg = if (isDark) Color.parseColor("#1B1B1E") else Color.WHITE
 
         val nowCal = Calendar.getInstance()
-        val accounts = LedgerStorage.getAccounts(this)
         val existingLinkedAcc = if (existing != null) {
-            GyejwaScreen.resolveLinkedAccount(this, existing, accounts)
+            GyejwaScreen.resolveLinkedAccount(this, existing, accounts) ?: defaultAccount
         } else {
             defaultAccount
         }
@@ -2870,6 +2867,18 @@ class MainActivity : Activity() {
             return edit
         }
 
+        fun formatAccountDisplay(acc: AccountItem): String {
+            return if (acc.institution.isNotBlank()) "${acc.name} · ${acc.institution}" else acc.name
+        }
+
+        fun formatAccountStorageName(acc: AccountItem): String {
+            return if (acc.institution.isNotBlank() && !acc.name.contains(acc.institution)) {
+                "${acc.name} (${acc.institution})"
+            } else {
+                acc.name
+            }
+        }
+
         val basicCard = makeCard()
         val basicHeaderRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -2908,29 +2917,6 @@ class MainActivity : Activity() {
         basicCard.addView(basicHeaderRow)
 
         val titleEdit = addField(basicCard, "규칙 이름 (목록 제목)", existing?.title ?: "", "예: 카드 연회비, 적금 자동이체, 월세, 관리비")
-
-        basicCard.addView(TextView(this).apply {
-            text = "연결 통장 (해당 통장 안 자동이체 목록에 표시)"
-            textSize = sp(11.5f)
-            setTextColor(secColor)
-            setTypeface(null, Typeface.BOLD)
-            setPadding(0, dp(8), 0, dp(3))
-        })
-
-        val accountLabels = listOf("연결 통장 없음 (전체 자동이체만)") + accounts.map { acc ->
-            if (acc.institution.isNotBlank()) "${acc.name} · ${acc.institution}" else acc.name
-        }
-        val initAccIdx = existingLinkedAcc?.let { linked ->
-            val found = accounts.indexOfFirst { it.id == linked.id }
-            if (found >= 0) found + 1 else 0
-        } ?: 0
-        val accountSpinner = makeThemedSpinner(isDark, accountLabels, initAccIdx).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-        basicCard.addView(accountSpinner)
 
         basicCard.addView(TextView(this).apply {
             text = "거래 종류 및 카테고리 (기본: 고정 지출 자동 반영)"
@@ -3059,7 +3045,7 @@ class MainActivity : Activity() {
 
         val presetCard = makeCard()
         presetCard.addView(TextView(this).apply {
-            text = "2. 계좌 · 금액 프리셋 (자동 입력 및 원클릭 기록용)"
+            text = "2. 통장 연결 · 금액 프리셋 (등록된 통장 필수 연결)"
             textSize = sp(13f)
             setTextColor(labelColor)
             setTypeface(null, Typeface.BOLD)
@@ -3073,24 +3059,78 @@ class MainActivity : Activity() {
             "숫자만 입력",
             isNumber = true
         )
+
+        presetCard.addView(TextView(this).apply {
+            text = "출금 / 결제 통장 (필수 · 등록된 통장에서 선택)"
+            textSize = sp(11.5f)
+            setTextColor(secColor)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, dp(8), 0, dp(3))
+        })
+
+        val fromAccountLabels = accounts.map { formatAccountDisplay(it) }
+        val initFromAccIdx = existingLinkedAcc?.let { linked ->
+            accounts.indexOfFirst { it.id == linked.id }.coerceAtLeast(0)
+        } ?: 0
+        val fromAccountSpinner = makeThemedSpinner(isDark, fromAccountLabels, initFromAccIdx).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        presetCard.addView(fromAccountSpinner)
+
+        presetCard.addView(TextView(this).apply {
+            text = "받는 곳 / 입금 통장 (등록 통장 선택 또는 직접 입력)"
+            textSize = sp(11.5f)
+            setTextColor(secColor)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, dp(8), 0, dp(3))
+        })
+
+        val toAccountLabels = listOf("직접 입력 (외부 결제처 / 타인 계좌)") + accounts.map { formatAccountDisplay(it) }
+        val existingToLower = existing?.toAccount?.trim()?.lowercase(Locale.KOREA).orEmpty()
+        val matchedToAccIdx = if (existingToLower.isNotEmpty()) {
+            val idx = accounts.indexOfFirst { acc ->
+                val nameL = acc.name.trim().lowercase(Locale.KOREA)
+                val dispL = formatAccountDisplay(acc).lowercase(Locale.KOREA)
+                val storL = formatAccountStorageName(acc).lowercase(Locale.KOREA)
+                existingToLower == nameL || existingToLower == dispL || existingToLower == storL
+            }
+            if (idx >= 0) idx + 1 else 0
+        } else {
+            0
+        }
+
+        val toAccountSpinner = makeThemedSpinner(isDark, toAccountLabels, matchedToAccIdx).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) }
+        }
+        presetCard.addView(toAccountSpinner)
+
+        val toAccDirectEdit = EditText(this).apply {
+            setText(if (matchedToAccIdx == 0) (existing?.toAccount ?: "") else "")
+            hint = "외부 받는 곳 / 입금처 직접 입력 (예: 김상운, 관리사무소)"
+            textSize = sp(14f)
+            styleDialogEditText(this, isDark)
+            visibility = if (matchedToAccIdx == 0) View.VISIBLE else View.GONE
+        }
+        presetCard.addView(toAccDirectEdit)
+
+        toAccountSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                toAccDirectEdit.visibility = if (position == 0) View.VISIBLE else View.GONE
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
         val merchantEdit = addField(
             presetCard,
             "결제처 / 상세 표시명 (선택)",
             existing?.merchant ?: "",
             "비워두면 규칙 이름과 동일하게 기록"
-        )
-        val defaultFromText = existing?.fromAccount ?: (defaultAccount?.institution?.ifBlank { defaultAccount.name } ?: "")
-        val fromAccEdit = addField(
-            presetCard,
-            "보낸 곳 / 출금 계좌 · 결제수단 (선택)",
-            defaultFromText,
-            "예: 농협, 토스뱅크"
-        )
-        val toAccEdit = addField(
-            presetCard,
-            "받는 곳 / 입금 계좌 (선택)",
-            existing?.toAccount ?: "",
-            "예: 청년적금, 관리사무소"
         )
         box.addView(presetCard)
 
@@ -3241,8 +3281,15 @@ class MainActivity : Activity() {
                 val actionCode = if (typeSpinner.selectedItemPosition == 1) "trn" else "exp"
                 val selectedCat = NotificationParser.normalizeCategory(catSpinner.selectedItem.toString())
 
-                val chosenAccPos = accountSpinner.selectedItemPosition
-                val chosenAcc = if (chosenAccPos in 1..accounts.size) accounts[chosenAccPos - 1] else null
+                val chosenFromAcc = accounts[fromAccountSpinner.selectedItemPosition.coerceIn(0, accounts.lastIndex)]
+                val resolvedFromAcc = formatAccountStorageName(chosenFromAcc)
+
+                val chosenToPos = toAccountSpinner.selectedItemPosition
+                val resolvedToAcc = if (chosenToPos in 1..accounts.size) {
+                    formatAccountStorageName(accounts[chosenToPos - 1])
+                } else {
+                    toAccDirectEdit.text.toString().trim()
+                }
 
                 val chosenCyclePos = cycleSpinner.selectedItemPosition
                 val cycleCode = when (chosenCyclePos) {
@@ -3260,9 +3307,6 @@ class MainActivity : Activity() {
                 val chosenMin = minuteSpinner.selectedItemPosition.coerceIn(0, 59)
 
                 if (title.isNotEmpty() && amt > 0L) {
-                    val resolvedFromAcc = fromAccEdit.text.toString().trim().ifEmpty {
-                        chosenAcc?.institution?.ifBlank { chosenAcc.name }.orEmpty()
-                    }
                     val item = FixedExpenseItem(
                         id = existing?.id ?: "",
                         title = title,
@@ -3274,7 +3318,7 @@ class MainActivity : Activity() {
                         category = selectedCat,
                         merchant = merchantEdit.text.toString().trim(),
                         fromAccount = resolvedFromAcc,
-                        toAccount = toAccEdit.text.toString().trim(),
+                        toAccount = resolvedToAcc,
                         excludeWords = excludeEdit.text.toString().trim(),
                         amountMode = "FIXED"
                     )
@@ -3301,7 +3345,7 @@ class MainActivity : Activity() {
                                 payMinute = chosenMin
                             )
                         )
-                        GyejwaScreen.setLinkedAccountId(this, savedId, chosenAcc?.id.orEmpty())
+                        GyejwaScreen.setLinkedAccountId(this, savedId, chosenFromAcc.id)
                     }
 
                     val fixedApplied = if (isRuleEnabled) applyFixedRulesToExistingRecords() else 0
@@ -4428,7 +4472,8 @@ class MainActivity : Activity() {
         expColor: Int,
         trnColor: Int,
         nf: NumberFormat,
-        compact: Boolean
+        compact: Boolean,
+        recordBalanceMap: Map<String, List<RecordAccountBalance>> = emptyMap()
     ) {
         val sortedRecords = records.sortedByDescending { getRecordTimestamp(it) }
 
@@ -4444,6 +4489,7 @@ class MainActivity : Activity() {
         }
 
         for (obj in sortedRecords) {
+            val recId = obj.optString("id", "").trim()
             val type = obj.optString("type", "exp")
             val merchant = obj.optString("merchant", obj.optString("desc", ""))
             val amount = obj.optLong("amount", 0L)
@@ -4530,6 +4576,21 @@ class MainActivity : Activity() {
                 setTextColor(textSecondary)
                 textSize = sp(11f)
             })
+
+            val balList = recordBalanceMap[recId].orEmpty()
+            if (balList.isNotEmpty()) {
+                val balLine = balList.joinToString(" · ") { b ->
+                    val preTag = if (b.isBeforeBase) " (기준 이전)" else ""
+                    "${b.accountName} 잔액 ${nf.format(b.balanceAfter)}원$preTag"
+                }
+                leftCol.addView(TextView(this).apply {
+                    text = balLine
+                    setTextColor(if (balList.all { it.isBeforeBase }) textSecondary else trnColor)
+                    textSize = sp(if (compact) 10.5f else 11.5f)
+                    setTypeface(null, Typeface.BOLD)
+                    setPadding(0, dp(3), 0, 0)
+                })
+            }
             topRow.addView(leftCol)
 
             val rightCol = LinearLayout(this).apply {
@@ -4542,6 +4603,8 @@ class MainActivity : Activity() {
                 setTextColor(entryColor)
                 textSize = sp(if (compact) 13.5f else 15.5f)
                 setTypeface(null, Typeface.BOLD)
+                isSingleLine = true
+                maxLines = 1
             })
             rightCol.addView(TextView(this).apply {
                 text = "상세/품목 ▶"
