@@ -73,6 +73,17 @@ class MainActivity : Activity() {
         val isAutoDetected: Boolean
     )
 
+    private data class FixedRuleDisplayStatus(
+        val item: FixedExpenseItem,
+        val meta: FixedRuleMeta,
+        val isDone: Boolean,
+        val effectiveAmt: Long,
+        val doneCountThisMonth: Int,
+        val badgeText: String,
+        val badgeColor: Int,
+        val scheduleLabel: String
+    )
+
     private lateinit var rootLayout: LinearLayout
     private lateinit var contentHost: FrameLayout
     private lateinit var navDivider: View
@@ -611,8 +622,10 @@ class MainActivity : Activity() {
     }
 
     private fun applyFixedRulesToExistingRecords(): Int {
-        val fixedList = LedgerStorage.getFixedExpenses(this)
-        if (fixedList.isEmpty()) return 0
+        val activeFixedList = LedgerStorage.getFixedExpenses(this).filter {
+            FixedRuleMetaStore.getMeta(this, it.id).enabled
+        }
+        if (activeFixedList.isEmpty()) return 0
 
         val allRecords = LedgerStorage.getRecords(this)
         var changedCount = 0
@@ -641,7 +654,7 @@ class MainActivity : Activity() {
                 .joinToString("\n")
             if (hay.isBlank()) continue
 
-            val matchedFixed = NotificationParser.findMatchingFixedExpense(fixedList, hay) ?: continue
+            val matchedFixed = NotificationParser.findMatchingFixedExpense(activeFixedList, hay) ?: continue
             val targetType = if (matchedFixed.actionType == "trn") "trn" else "exp"
             val targetCat = NotificationParser.normalizeCategory(matchedFixed.category.ifBlank { "고정 지출" })
             val targetFrom = currentFrom.ifBlank { matchedFixed.fromAccount }
@@ -963,7 +976,16 @@ class MainActivity : Activity() {
                 val expColor = if (isDark) Color.parseColor("#E56B6F") else Color.parseColor("#C83E4D")
                 val trnColor = if (isDark) Color.parseColor("#A78BFA") else Color.parseColor("#7C3AED")
 
-                val fixedCount = LedgerStorage.getFixedExpenses(this).size
+                val allFixed = LedgerStorage.getFixedExpenses(this)
+                val activeFixedCount = allFixed.count { FixedRuleMetaStore.getMeta(this, it.id).enabled }
+                val autoTabLabel = if (allFixed.isEmpty()) {
+                    "🔁 자동이체 설정 (0)"
+                } else if (activeFixedCount == allFixed.size) {
+                    "🔁 자동이체 설정 ($activeFixedCount)"
+                } else {
+                    "🔁 자동이체 설정 ($activeFixedCount/${allFixed.size})"
+                }
+
                 val subTabBar = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     background = roundBg(bgCard, 14)
@@ -995,7 +1017,7 @@ class MainActivity : Activity() {
                         refreshUI()
                     }
                 })
-                subTabBar.addView(makeSubTabBtn("🔁 자동이체 설정 ($fixedCount)", accountsSubTab == "auto") {
+                subTabBar.addView(makeSubTabBtn(autoTabLabel, accountsSubTab == "auto") {
                     if (accountsSubTab != "auto") {
                         accountsSubTab = "auto"
                         selectedAccountId = null
@@ -1335,33 +1357,20 @@ class MainActivity : Activity() {
         return rawDay.coerceIn(1, maxDay)
     }
 
-    private fun parseStartDayInput(raw: String): Int {
-        val trimmed = raw.trim()
-        if (trimmed.contains("말일") || trimmed == "0") return 0
-        val num = trimmed.replace(Regex("[^0-9]"), "").toIntOrNull() ?: 1
-        return if (num >= 31) 0 else num.coerceIn(1, 30)
-    }
-
-    private fun parseEndDayInput(raw: String): Int {
-        val trimmed = raw.trim()
-        if (trimmed.contains("말일") || trimmed == "0") return 0
-        val num = trimmed.replace(Regex("[^0-9]"), "").toIntOrNull() ?: 0
-        return if (num >= 31) 0 else num.coerceIn(1, 30)
-    }
-
     private fun formatBoundDayShort(day: Int): String {
         return if (isEndOfMonthToken(day)) "말일" else "${day.coerceIn(1, 30)}일"
     }
 
-    private fun formatPayRangeLabel(startDay: Int, endDay: Int): String {
-        val sIsEnd = isEndOfMonthToken(startDay)
-        val eIsEnd = isEndOfMonthToken(endDay)
-        if (sIsEnd && eIsEnd) return "매월 말일"
-        if (sIsEnd) return "매월 말일 ~ ${formatBoundDayShort(endDay)}"
-        if (eIsEnd) return "매월 ${formatBoundDayShort(startDay)} ~ 말일"
-        val sLabel = formatBoundDayShort(startDay)
-        val eLabel = formatBoundDayShort(endDay)
-        return if (sLabel == eLabel) "매월 $sLabel" else "매월 $sLabel ~ $eLabel"
+    private fun formatFixedScheduleLabel(fe: FixedExpenseItem, meta: FixedRuleMeta): String {
+        return when (meta.cycle) {
+            "DAILY" -> {
+                val hh = String.format(Locale.KOREA, "%02d", meta.payHour)
+                val mm = String.format(Locale.KOREA, "%02d", meta.payMinute)
+                "매일 ${hh}:${mm}"
+            }
+            "YEARLY" -> "매년 ${meta.payMonth}월 ${formatBoundDayShort(fe.startDay)}"
+            else -> "매달 ${formatBoundDayShort(fe.startDay)}"
+        }
     }
 
     // ===== [1/4 끝 · 바로 아래 새 줄에 2/4를 이어서 붙여넣으세요] =====
@@ -2185,12 +2194,14 @@ class MainActivity : Activity() {
         val curYear = nowCal.get(Calendar.YEAR)
         val curMonth = nowCal.get(Calendar.MONTH)
         val curDay = nowCal.get(Calendar.DAY_OF_MONTH)
+        val daysInCurMonth = getMaxDayOfMonth(curYear, curMonth)
         val monthLabel = "${curYear}.${String.format(Locale.KOREA, "%02d", curMonth + 1)}"
 
         val fixedList = LedgerStorage.getFixedExpenses(this)
         val allRecords = LedgerStorage.getRecords(this)
 
         val thisMonthRecords = mutableListOf<Pair<JSONObject, Int>>()
+        val thisYearRecords = mutableListOf<Triple<JSONObject, Int, Int>>()
         for (i in 0 until allRecords.length()) {
             val r = allRecords.getJSONObject(i)
             val rType = r.optString("type", "exp")
@@ -2198,18 +2209,17 @@ class MainActivity : Activity() {
             val ts = getRecordTimestamp(r)
             if (ts <= 0L) continue
             val c = Calendar.getInstance().apply { timeInMillis = ts }
-            if (c.get(Calendar.YEAR) == curYear && c.get(Calendar.MONTH) == curMonth) {
-                thisMonthRecords.add(r to c.get(Calendar.DAY_OF_MONTH))
+            if (c.get(Calendar.YEAR) == curYear) {
+                val rMonth = c.get(Calendar.MONTH)
+                val rDay = c.get(Calendar.DAY_OF_MONTH)
+                thisYearRecords.add(Triple(r, rMonth, rDay))
+                if (rMonth == curMonth) {
+                    thisMonthRecords.add(r to rDay)
+                }
             }
         }
 
-        var plannedTotal = 0L
-        var doneTotal = 0L
-        var remainingTotal = 0L
-
-        val statusPairs = fixedList.map { fe ->
-            val startD = resolveBoundDay(curYear, curMonth, fe.startDay, isEnd = false)
-            val endD = resolveBoundDay(curYear, curMonth, fe.endDay, isEnd = true).coerceAtLeast(startD)
+        fun matchesFixedRecord(fe: FixedExpenseItem, r: JSONObject): Boolean {
             val rawKw = fe.keyword.ifBlank { fe.title }
             val kwGroups = rawKw.split("|", "\n")
                 .map { grp -> grp.split(",").map { it.trim().lowercase(Locale.KOREA) }.filter { it.isNotEmpty() } }
@@ -2218,37 +2228,148 @@ class MainActivity : Activity() {
             val merchantLower = fe.merchant.trim().lowercase(Locale.KOREA)
             val toAccLower = fe.toAccount.trim().lowercase(Locale.KOREA)
 
-            val matchedEntry = thisMonthRecords.firstOrNull { (r, rDay) ->
-                if (rDay !in startD..endD) return@firstOrNull false
-                val hay = listOf(
-                    r.optString("title", ""),
-                    r.optString("merchant", ""),
-                    r.optString("fromAccount", ""),
-                    r.optString("toAccount", ""),
-                    r.optString("item", ""),
-                    r.optString("raw", "")
-                ).joinToString(" ").lowercase(Locale.KOREA)
-                val amt = r.optLong("amount", 0L)
+            val hay = listOf(
+                r.optString("title", ""),
+                r.optString("merchant", ""),
+                r.optString("fromAccount", ""),
+                r.optString("toAccount", ""),
+                r.optString("item", ""),
+                r.optString("raw", "")
+            ).joinToString(" ").lowercase(Locale.KOREA)
+            val amt = r.optLong("amount", 0L)
 
-                val groupMatched = kwGroups.any { grp -> grp.all { tok -> hay.contains(tok) } }
-                val titleMatched = titleLower.isNotEmpty() && hay.contains(titleLower)
-                val merchantMatched = merchantLower.isNotEmpty() && hay.contains(merchantLower)
-                val accountAmtMatched = toAccLower.isNotEmpty() && hay.contains(toAccLower) &&
-                    kotlin.math.abs(amt - fe.amount) <= 1000L
+            val groupMatched = kwGroups.any { grp -> grp.all { tok -> hay.contains(tok) } }
+            val titleMatched = titleLower.isNotEmpty() && hay.contains(titleLower)
+            val merchantMatched = merchantLower.isNotEmpty() && hay.contains(merchantLower)
+            val accountAmtMatched = toAccLower.isNotEmpty() && hay.contains(toAccLower) &&
+                kotlin.math.abs(amt - fe.amount) <= 1000L
 
-                groupMatched || titleMatched || merchantMatched || accountAmtMatched
-            }
-
-            val isDone = matchedEntry != null
-            val effectiveAmt = matchedEntry?.first?.optLong("amount", fe.amount) ?: fe.amount
-            plannedTotal += fe.amount
-            if (isDone) {
-                doneTotal += effectiveAmt
-            } else {
-                remainingTotal += fe.amount
-            }
-            Triple(fe, isDone, effectiveAmt)
+            return groupMatched || titleMatched || merchantMatched || accountAmtMatched
         }
+
+        var plannedTotal = 0L
+        var doneTotal = 0L
+        var remainingTotal = 0L
+
+        val statusList = fixedList.map { fe ->
+            val meta = FixedRuleMetaStore.getMeta(this, fe.id)
+            val scheduleLabel = formatFixedScheduleLabel(fe, meta)
+
+            if (!meta.enabled) {
+                FixedRuleDisplayStatus(
+                    item = fe,
+                    meta = meta,
+                    isDone = false,
+                    effectiveAmt = fe.amount,
+                    doneCountThisMonth = 0,
+                    badgeText = "⏸ 일시정지",
+                    badgeColor = textSecondary,
+                    scheduleLabel = scheduleLabel
+                )
+            } else {
+                when (meta.cycle) {
+                    "DAILY" -> {
+                        val monthMatches = thisMonthRecords.filter { (r, _) -> matchesFixedRecord(fe, r) }
+                        val todayMatch = monthMatches.firstOrNull { (_, rDay) -> rDay == curDay }
+                        val isDoneToday = todayMatch != null
+                        val monthDoneAmt = monthMatches.sumOf { (r, _) -> r.optLong("amount", fe.amount) }
+                        val monthPlannedAmt = fe.amount * daysInCurMonth
+                        plannedTotal += monthPlannedAmt
+                        doneTotal += monthDoneAmt
+                        remainingTotal += (monthPlannedAmt - monthDoneAmt).coerceAtLeast(0L)
+
+                        val badge = if (isDoneToday) {
+                            "✓ 오늘 완료 (이번 달 ${monthMatches.size}회)"
+                        } else {
+                            "오늘 예정 (이번 달 ${monthMatches.size}회)"
+                        }
+                        FixedRuleDisplayStatus(
+                            item = fe,
+                            meta = meta,
+                            isDone = isDoneToday,
+                            effectiveAmt = todayMatch?.first?.optLong("amount", fe.amount) ?: fe.amount,
+                            doneCountThisMonth = monthMatches.size,
+                            badgeText = badge,
+                            badgeColor = if (isDoneToday) incColor else expColor,
+                            scheduleLabel = scheduleLabel
+                        )
+                    }
+                    "YEARLY" -> {
+                        val targetMonthIdx = (meta.payMonth - 1).coerceIn(0, 11)
+                        val targetDay = resolveBoundDay(curYear, targetMonthIdx, fe.startDay, isEnd = false)
+                        val yearMatch = thisYearRecords.firstOrNull { (r, _, _) -> matchesFixedRecord(fe, r) }
+                        val isTargetMonthNow = (targetMonthIdx == curMonth)
+                        val isDone = yearMatch != null
+                        val effectiveAmt = yearMatch?.first?.optLong("amount", fe.amount) ?: fe.amount
+
+                        if (isTargetMonthNow) {
+                            plannedTotal += fe.amount
+                            if (isDone) {
+                                doneTotal += effectiveAmt
+                            } else {
+                                remainingTotal += fe.amount
+                            }
+                        }
+
+                        val (badge, bColor) = when {
+                            isDone -> "✓ 올해 완료" to incColor
+                            isTargetMonthNow -> {
+                                val dDiff = targetDay - curDay
+                                when {
+                                    dDiff == 0 -> "오늘 예정" to expColor
+                                    dDiff > 0 -> "예정 (D-$dDiff)" to (if (dDiff <= 2) expColor else textSecondary)
+                                    else -> "지남 (${curDay - targetDay}일)" to expColor
+                                }
+                            }
+                            else -> "매년 ${meta.payMonth}월 예정" to textSecondary
+                        }
+                        FixedRuleDisplayStatus(
+                            item = fe,
+                            meta = meta,
+                            isDone = isDone,
+                            effectiveAmt = effectiveAmt,
+                            doneCountThisMonth = if (isDone) 1 else 0,
+                            badgeText = badge,
+                            badgeColor = bColor,
+                            scheduleLabel = scheduleLabel
+                        )
+                    }
+                    else -> {
+                        val targetDay = resolveBoundDay(curYear, curMonth, fe.startDay, isEnd = false)
+                        val matchedEntry = thisMonthRecords.firstOrNull { (r, _) -> matchesFixedRecord(fe, r) }
+                        val isDone = matchedEntry != null
+                        val effectiveAmt = matchedEntry?.first?.optLong("amount", fe.amount) ?: fe.amount
+                        plannedTotal += fe.amount
+                        if (isDone) {
+                            doneTotal += effectiveAmt
+                        } else {
+                            remainingTotal += fe.amount
+                        }
+
+                        val dDiff = targetDay - curDay
+                        val (badge, bColor) = when {
+                            isDone -> "✓ 완료" to incColor
+                            dDiff == 0 -> "오늘 예정" to expColor
+                            dDiff > 0 -> "예정 (D-$dDiff)" to (if (dDiff <= 2) expColor else textSecondary)
+                            else -> "지남 (${curDay - targetDay}일)" to expColor
+                        }
+                        FixedRuleDisplayStatus(
+                            item = fe,
+                            meta = meta,
+                            isDone = isDone,
+                            effectiveAmt = effectiveAmt,
+                            doneCountThisMonth = if (isDone) 1 else 0,
+                            badgeText = badge,
+                            badgeColor = bColor,
+                            scheduleLabel = scheduleLabel
+                        )
+                    }
+                }
+            }
+        }
+
+        val activeCount = statusList.count { it.meta.enabled }
+        val pausedCount = statusList.size - activeCount
 
         val summaryCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2262,7 +2383,8 @@ class MainActivity : Activity() {
         }
 
         summaryCard.addView(TextView(this).apply {
-            text = "$monthLabel 정기 자동이체 · 고정 지출 예정 합계"
+            val statusSummary = if (pausedCount > 0) " · 활성 ${activeCount} / 중지 ${pausedCount}" else ""
+            text = "$monthLabel 정기 자동이체 · 고정 지출 예정 합계$statusSummary"
             setTextColor(textSecondary)
             textSize = sp(11f)
             gravity = Gravity.CENTER
@@ -2297,7 +2419,7 @@ class MainActivity : Activity() {
         summaryCard.addView(subRow)
 
         summaryCard.addView(TextView(this).apply {
-            text = "규칙을 등록하면 일치하는 알림·기존 내역이 자동으로 [고정 지출] 카테고리로 잡힙니다."
+            text = "스위치를 끄면 건너뛰는 기간 동안 예정 합계·자동 인식에서 제외됩니다."
             setTextColor(textSecondary)
             textSize = sp(10.5f)
             gravity = Gravity.CENTER
@@ -2318,9 +2440,9 @@ class MainActivity : Activity() {
         })
         rightContent.addView(topBtnRow)
 
-        if (statusPairs.isEmpty()) {
+        if (statusList.isEmpty()) {
             rightContent.addView(TextView(this).apply {
-                text = "등록된 자동이체 · 고정 규칙이 없습니다.\n'+ 자동이체·고정 규칙 추가'로 적금, 월세, 관리비, 통신비 등을 등록해 보세요."
+                text = "등록된 자동이체 · 고정 규칙이 없습니다.\n'+ 자동이체·고정 규칙 추가'로 매일·매달·매년(연회비) 규칙을 등록해 보세요."
                 setTextColor(textSecondary)
                 textSize = sp(12f)
                 gravity = Gravity.CENTER
@@ -2329,30 +2451,18 @@ class MainActivity : Activity() {
             return
         }
 
-        for ((fe, isDone, effectiveAmt) in statusPairs) {
-            val startD = resolveBoundDay(curYear, curMonth, fe.startDay, isEnd = false)
-            val endD = resolveBoundDay(curYear, curMonth, fe.endDay, isEnd = true).coerceAtLeast(startD)
-            val dDiff = startD - curDay
+        for (st in statusList) {
+            val fe = st.item
+            val meta = st.meta
             val isTransferRule = (fe.actionType == "trn")
             val normCat = NotificationParser.normalizeCategory(fe.category.ifBlank { "고정 지출" })
-
-            val dDayLabel = when {
-                isDone -> "✓ 완료"
-                curDay in startD..endD -> "기간 중"
-                dDiff > 0 -> "예정 (D-$dDiff)"
-                else -> "기간 지남 (${curDay - endD}일)"
-            }
-            val badgeColor = when {
-                isDone -> incColor
-                curDay in startD..endD || dDiff in 0..2 -> expColor
-                else -> textSecondary
-            }
             val typeTagText = if (isTransferRule) "⇄ 이체" else "- 지출"
-            val typeTagColor = if (isTransferRule) trnColor else expColor
+            val typeTagColor = if (!meta.enabled) textSecondary else if (isTransferRule) trnColor else expColor
 
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 background = roundBg(bgCard, 12)
+                alpha = if (meta.enabled) 1f else 0.58f
                 setPadding(dp(11), dp(10), dp(11), dp(10))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -2367,20 +2477,18 @@ class MainActivity : Activity() {
 
             val infoCol = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    rightMargin = dp(8)
+                }
             }
-
-            val rangeLabel = formatPayRangeLabel(fe.startDay, fe.endDay)
-            val hasMonthEnd = isEndOfMonthToken(fe.startDay) || isEndOfMonthToken(fe.endDay)
-            val resolvedRangeHint = if (hasMonthEnd) " (${startD}~${endD}일)" else ""
 
             val badgeRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
             badgeRow.addView(TextView(this).apply {
-                text = "[$dDayLabel] · $rangeLabel$resolvedRangeHint  "
-                setTextColor(badgeColor)
+                text = "[${st.badgeText}] · ${st.scheduleLabel}  "
+                setTextColor(st.badgeColor)
                 textSize = sp(10.5f)
                 setTypeface(null, Typeface.BOLD)
             })
@@ -2429,12 +2537,25 @@ class MainActivity : Activity() {
             })
             topLine.addView(infoCol)
 
-            topLine.addView(TextView(this).apply {
-                text = "${nf.format(effectiveAmt)}원"
-                setTextColor(if (isDone) incColor else typeTagColor)
-                textSize = sp(14f)
-                setTypeface(null, Typeface.BOLD)
+            val rightCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.END
+            }
+            rightCol.addView(makeToggleSwitch(isDark, meta.enabled) {
+                val nextState = !meta.enabled
+                FixedRuleMetaStore.setEnabled(this@MainActivity, fe.id, nextState)
+                refreshUI()
+                val msg = if (nextState) "\"${fe.title}\" 규칙을 활성화했습니다." else "\"${fe.title}\" 규칙을 일시정지했습니다."
+                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
             })
+            rightCol.addView(TextView(this).apply {
+                text = "${nf.format(st.effectiveAmt)}원"
+                setTextColor(if (!meta.enabled) textSecondary else if (st.isDone) incColor else typeTagColor)
+                textSize = sp(13.5f)
+                setTypeface(null, Typeface.BOLD)
+                setPadding(0, dp(6), 0, 0)
+            })
+            topLine.addView(rightCol)
             card.addView(topLine)
 
             val btnRow = LinearLayout(this).apply {
@@ -2446,7 +2567,7 @@ class MainActivity : Activity() {
                 ).apply { topMargin = dp(8) }
             }
 
-            if (!isDone) {
+            if (meta.enabled && !st.isDone) {
                 val recordNowBtn = TextView(this).apply {
                     text = "장부에 기록"
                     textSize = sp(11f)
@@ -2459,11 +2580,25 @@ class MainActivity : Activity() {
                         ViewGroup.LayoutParams.WRAP_CONTENT
                     ).apply { rightMargin = dp(6) }
                     setOnClickListener {
-                        val targetDay = if (curDay in startD..endD) curDay else startD
-                        val cal = Calendar.getInstance().apply {
-                            set(Calendar.YEAR, curYear)
-                            set(Calendar.MONTH, curMonth)
-                            set(Calendar.DAY_OF_MONTH, targetDay)
+                        val cal = Calendar.getInstance()
+                        when (meta.cycle) {
+                            "DAILY" -> {
+                                cal.set(Calendar.HOUR_OF_DAY, meta.payHour)
+                                cal.set(Calendar.MINUTE, meta.payMinute)
+                            }
+                            "YEARLY" -> {
+                                val targetMonthIdx = (meta.payMonth - 1).coerceIn(0, 11)
+                                val targetDay = resolveBoundDay(curYear, targetMonthIdx, fe.startDay, isEnd = false)
+                                cal.set(Calendar.YEAR, curYear)
+                                cal.set(Calendar.MONTH, targetMonthIdx)
+                                cal.set(Calendar.DAY_OF_MONTH, targetDay)
+                            }
+                            else -> {
+                                val targetDay = resolveBoundDay(curYear, curMonth, fe.startDay, isEnd = false)
+                                cal.set(Calendar.YEAR, curYear)
+                                cal.set(Calendar.MONTH, curMonth)
+                                cal.set(Calendar.DAY_OF_MONTH, targetDay)
+                            }
                         }
                         val ts = cal.timeInMillis
                         val dStr = SimpleDateFormat("MM/dd HH:mm", Locale.KOREA).format(Date(ts))
@@ -2516,6 +2651,7 @@ class MainActivity : Activity() {
                 setPadding(dp(10), dp(5), dp(10), dp(5))
                 setOnClickListener {
                     LedgerStorage.removeFixedExpense(this@MainActivity, fe.id)
+                    FixedRuleMetaStore.removeMeta(this@MainActivity, fe.id)
                     refreshUI()
                 }
             }
@@ -2535,6 +2671,20 @@ class MainActivity : Activity() {
         val secColor = if (isDark) Color.parseColor("#98989D") else Color.parseColor("#6B7280")
         val sectionBg = if (isDark) Color.parseColor("#232326") else Color.parseColor("#F3F4F6")
         val subCardBg = if (isDark) Color.parseColor("#1B1B1E") else Color.WHITE
+
+        val nowCal = Calendar.getInstance()
+        val initMeta = if (existing != null) {
+            FixedRuleMetaStore.getMeta(this, existing.id)
+        } else {
+            FixedRuleMeta(
+                enabled = true,
+                cycle = "MONTHLY",
+                payMonth = nowCal.get(Calendar.MONTH) + 1,
+                payHour = 9,
+                payMinute = 0
+            )
+        }
+        var isRuleEnabled = initMeta.enabled
 
         val scroll = ScrollView(this)
         val box = LinearLayout(this).apply {
@@ -2574,15 +2724,43 @@ class MainActivity : Activity() {
         }
 
         val basicCard = makeCard()
-        basicCard.addView(TextView(this).apply {
-            text = "1. 기본 조건 및 정기 기간"
+        val basicHeaderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(4))
+        }
+        basicHeaderRow.addView(TextView(this).apply {
+            text = "1. 기본 조건 및 반복 주기"
             textSize = sp(13f)
             setTextColor(labelColor)
             setTypeface(null, Typeface.BOLD)
-            setPadding(0, 0, 0, dp(4))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
 
-        val titleEdit = addField(basicCard, "규칙 이름 (목록 제목)", existing?.title ?: "", "예: 적금 자동이체, 월세, 관리비, 유튜브")
+        val statusLabel = TextView(this).apply {
+            text = if (isRuleEnabled) "활성" else "일시정지"
+            textSize = sp(11.5f)
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(if (isRuleEnabled) Color.parseColor("#34D399") else secColor)
+            setPadding(0, 0, dp(8), 0)
+        }
+        basicHeaderRow.addView(statusLabel)
+
+        val switchHost = FrameLayout(this)
+        fun rebuildDialogSwitch() {
+            switchHost.removeAllViews()
+            switchHost.addView(makeToggleSwitch(isDark, isRuleEnabled) {
+                isRuleEnabled = !isRuleEnabled
+                statusLabel.text = if (isRuleEnabled) "활성" else "일시정지"
+                statusLabel.setTextColor(if (isRuleEnabled) Color.parseColor("#34D399") else secColor)
+                rebuildDialogSwitch()
+            })
+        }
+        rebuildDialogSwitch()
+        basicHeaderRow.addView(switchHost)
+        basicCard.addView(basicHeaderRow)
+
+        val titleEdit = addField(basicCard, "규칙 이름 (목록 제목)", existing?.title ?: "", "예: 카드 연회비, 적금 자동이체, 월세, 관리비")
 
         basicCard.addView(TextView(this).apply {
             text = "거래 종류 및 카테고리 (기본: 고정 지출 자동 반영)"
@@ -2612,55 +2790,101 @@ class MainActivity : Activity() {
         typeRow.addView(catSpinner)
         basicCard.addView(typeRow)
 
-        basicCard.addView(TextView(this).apply {
-            text = "결제 · 이체 기간 (시작일 ~ 종료일 · 말일은 0 또는 말일)"
+        val scheduleTitleLabel = TextView(this).apply {
+            text = "반복 주기 및 결제 일정 (매일=시간 / 매달=날짜 / 매년=월·일)"
             textSize = sp(11.5f)
             setTextColor(secColor)
             setTypeface(null, Typeface.BOLD)
-            setPadding(0, dp(8), 0, dp(3))
-        })
+            setPadding(0, dp(10), 0, dp(4))
+        }
+        basicCard.addView(scheduleTitleLabel)
 
-        val rangeRow = LinearLayout(this).apply {
+        val cycleOptions = listOf("매일", "매달", "매년")
+        val initCycleIdx = when (initMeta.cycle) {
+            "DAILY" -> 0
+            "YEARLY" -> 2
+            else -> 1
+        }
+        val cycleSpinner = makeThemedSpinner(isDark, cycleOptions, initCycleIdx).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) }
+        }
+        basicCard.addView(cycleSpinner)
+
+        val hourItems = (0..23).map { String.format(Locale.KOREA, "%02d시", it) }
+        val minItems = (0..59).map { String.format(Locale.KOREA, "%02d분", it) }
+        val monthItems = (1..12).map { "${it}월" }
+        val dayItems = (1..30).map { "${it}일" } + listOf("말일")
+
+        val initDayIdx = if (existing != null) {
+            if (isEndOfMonthToken(existing.startDay)) 30 else (existing.startDay - 1).coerceIn(0, 29)
+        } else {
+            (nowCal.get(Calendar.DAY_OF_MONTH) - 1).coerceIn(0, 29)
+        }
+        val initMonthIdx = (initMeta.payMonth - 1).coerceIn(0, 11)
+        val initHourIdx = initMeta.payHour.coerceIn(0, 23)
+        val initMinIdx = initMeta.payMinute.coerceIn(0, 59)
+
+        val dailyPickerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val startInitial = if (existing != null) {
-            if (isEndOfMonthToken(existing.startDay)) "말일" else existing.startDay.toString()
-        } else {
-            ""
+        val hourSpinner = makeThemedSpinner(isDark, hourItems, initHourIdx).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(6)
+            }
         }
-        val startDayEdit = EditText(this).apply {
-            setText(startInitial)
-            hint = "시작일 (예: 20, 말일)"
-            textSize = sp(14f)
-            inputType = InputType.TYPE_CLASS_TEXT
-            styleDialogEditText(this, isDark)
+        val minuteSpinner = makeThemedSpinner(isDark, minItems, initMinIdx).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val tildeView = TextView(this).apply {
-            text = "~"
-            textSize = sp(16f)
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(labelColor)
-            setPadding(dp(8), 0, dp(8), 0)
+        dailyPickerRow.addView(hourSpinner)
+        dailyPickerRow.addView(minuteSpinner)
+
+        val monthlyDaySpinner = makeThemedSpinner(isDark, dayItems, initDayIdx).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
-        val endInitial = if (existing != null) {
-            if (isEndOfMonthToken(existing.endDay)) "말일" else existing.endDay.toString()
-        } else {
-            ""
+
+        val yearlyPickerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        val endDayEdit = EditText(this).apply {
-            setText(endInitial)
-            hint = "종료일 (예: 25, 말일)"
-            textSize = sp(14f)
-            inputType = InputType.TYPE_CLASS_TEXT
-            styleDialogEditText(this, isDark)
+        val yearMonthSpinner = makeThemedSpinner(isDark, monthItems, initMonthIdx).apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(6)
+            }
+        }
+        val yearDaySpinner = makeThemedSpinner(isDark, dayItems, initDayIdx).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        rangeRow.addView(startDayEdit)
-        rangeRow.addView(tildeView)
-        rangeRow.addView(endDayEdit)
-        basicCard.addView(rangeRow)
+        yearlyPickerRow.addView(yearMonthSpinner)
+        yearlyPickerRow.addView(yearDaySpinner)
+
+        val scheduleDetailHost = FrameLayout(this).apply {
+            addView(dailyPickerRow)
+            addView(monthlyDaySpinner)
+            addView(yearlyPickerRow)
+        }
+        basicCard.addView(scheduleDetailHost)
+
+        fun updateSchedulePickerVisibility(cyclePos: Int) {
+            dailyPickerRow.visibility = if (cyclePos == 0) View.VISIBLE else View.GONE
+            monthlyDaySpinner.visibility = if (cyclePos == 1) View.VISIBLE else View.GONE
+            yearlyPickerRow.visibility = if (cyclePos == 2) View.VISIBLE else View.GONE
+        }
+        updateSchedulePickerVisibility(initCycleIdx)
+
+        cycleSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                updateSchedulePickerVisibility(position)
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
         box.addView(basicCard)
 
         val presetCard = makeCard()
@@ -2799,7 +3023,7 @@ class MainActivity : Activity() {
 
                 val gEdit = EditText(this).apply {
                     setText(grpVal)
-                    hint = if (idx == 0) "예: 적금, 출금" else "예: 적금, 입금"
+                    hint = if (idx == 0) "예: 연회비, 국민" else "예: 적금, 출금"
                     textSize = sp(13.5f)
                     styleDialogEditText(this, isDark)
                 }
@@ -2836,18 +3060,6 @@ class MainActivity : Activity() {
             .setPositiveButton("저장") { _, _ ->
                 syncIncludeGroups()
                 val title = titleEdit.text.toString().trim()
-                val startRaw = startDayEdit.text.toString().trim()
-                val endRaw = endDayEdit.text.toString().trim()
-                val startD = when {
-                    startRaw.isEmpty() && endRaw.isEmpty() -> 1
-                    startRaw.isEmpty() -> parseEndDayInput(endRaw)
-                    else -> parseStartDayInput(startRaw)
-                }
-                val endD = when {
-                    endRaw.isEmpty() && isEndOfMonthToken(startD) -> 0
-                    endRaw.isEmpty() -> startD
-                    else -> parseEndDayInput(endRaw)
-                }
                 val amt = amtEdit.text.toString().trim().toLongOrNull() ?: 0L
                 val combinedKw = includeGroups
                     .map { g -> g.split(",").map { it.trim() }.filter { it.isNotEmpty() }.joinToString(", ") }
@@ -2858,12 +3070,27 @@ class MainActivity : Activity() {
                 val actionCode = if (typeSpinner.selectedItemPosition == 1) "trn" else "exp"
                 val selectedCat = NotificationParser.normalizeCategory(catSpinner.selectedItem.toString())
 
+                val chosenCyclePos = cycleSpinner.selectedItemPosition
+                val cycleCode = when (chosenCyclePos) {
+                    0 -> "DAILY"
+                    2 -> "YEARLY"
+                    else -> "MONTHLY"
+                }
+                val chosenDay = when (chosenCyclePos) {
+                    0 -> 1
+                    2 -> if (yearDaySpinner.selectedItemPosition == 30) 0 else (yearDaySpinner.selectedItemPosition + 1)
+                    else -> if (monthlyDaySpinner.selectedItemPosition == 30) 0 else (monthlyDaySpinner.selectedItemPosition + 1)
+                }
+                val chosenMonth = (yearMonthSpinner.selectedItemPosition + 1).coerceIn(1, 12)
+                val chosenHour = hourSpinner.selectedItemPosition.coerceIn(0, 23)
+                val chosenMin = minuteSpinner.selectedItemPosition.coerceIn(0, 59)
+
                 if (title.isNotEmpty() && amt > 0L) {
                     val item = FixedExpenseItem(
                         id = existing?.id ?: "",
                         title = title,
-                        startDay = startD,
-                        endDay = endD,
+                        startDay = chosenDay,
+                        endDay = chosenDay,
                         amount = amt,
                         keyword = combinedKw,
                         actionType = actionCode,
@@ -2874,12 +3101,32 @@ class MainActivity : Activity() {
                         excludeWords = excludeEdit.text.toString().trim(),
                         amountMode = "FIXED"
                     )
-                    if (existing == null) {
+                    val savedId = if (existing == null) {
+                        val beforeIds = LedgerStorage.getFixedExpenses(this).map { it.id }.toSet()
                         LedgerStorage.addFixedExpense(this, item)
+                        val afterList = LedgerStorage.getFixedExpenses(this)
+                        afterList.firstOrNull { !beforeIds.contains(it.id) }?.id
+                            ?: afterList.lastOrNull()?.id.orEmpty()
                     } else {
                         LedgerStorage.updateFixedExpense(this, item)
+                        existing.id
                     }
-                    val fixedApplied = applyFixedRulesToExistingRecords()
+
+                    if (savedId.isNotEmpty()) {
+                        FixedRuleMetaStore.saveMeta(
+                            this,
+                            savedId,
+                            FixedRuleMeta(
+                                enabled = isRuleEnabled,
+                                cycle = cycleCode,
+                                payMonth = chosenMonth,
+                                payHour = chosenHour,
+                                payMinute = chosenMin
+                            )
+                        )
+                    }
+
+                    val fixedApplied = if (isRuleEnabled) applyFixedRulesToExistingRecords() else 0
                     refreshUI()
                     val extraMsg = if (fixedApplied > 0) " (기존 내역 ${fixedApplied}건 $selectedCat 반영)" else ""
                     Toast.makeText(this, "\"$title\" 규칙이 저장되었습니다.$extraMsg", Toast.LENGTH_LONG).show()
