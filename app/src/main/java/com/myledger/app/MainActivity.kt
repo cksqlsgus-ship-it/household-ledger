@@ -77,7 +77,7 @@ class MainActivity : Activity() {
         val item: FixedExpenseItem,
         val meta: FixedRuleMeta,
         val isDone: Boolean,
-        val effectiveAmt: Long,
+        val matchedActualAmt: Long?,
         val doneCountThisMonth: Int,
         val badgeText: String,
         val badgeColor: Int,
@@ -92,6 +92,7 @@ class MainActivity : Activity() {
     private var currentTab = "all"
     private var accountsSubTab = "list"
     private var selectedAccountId: String? = null
+    private var isViewingAccountAutoTransfer = false
     private var selectedAnalysisCategory = "전체"
     private var currentQuery = ""
     private var isSearchExpanded = false
@@ -190,11 +191,15 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (currentTab == "accounts" && accountsSubTab == "auto") {
+        if (currentTab == "accounts" && accountsSubTab == "list" && isViewingAccountAutoTransfer) {
+            isViewingAccountAutoTransfer = false
+            refreshUI()
+        } else if (currentTab == "accounts" && accountsSubTab == "auto") {
             accountsSubTab = "list"
             refreshUI()
         } else if (currentTab == "accounts" && selectedAccountId != null) {
             selectedAccountId = null
+            isViewingAccountAutoTransfer = false
             refreshUI()
         } else if (currentTab != "all") {
             currentTab = "all"
@@ -979,11 +984,11 @@ class MainActivity : Activity() {
                 val allFixed = LedgerStorage.getFixedExpenses(this)
                 val activeFixedCount = allFixed.count { FixedRuleMetaStore.getMeta(this, it.id).enabled }
                 val autoTabLabel = if (allFixed.isEmpty()) {
-                    "🔁 자동이체 설정 (0)"
+                    "🔁 전체 자동이체 (0)"
                 } else if (activeFixedCount == allFixed.size) {
-                    "🔁 자동이체 설정 ($activeFixedCount)"
+                    "🔁 전체 자동이체 ($activeFixedCount)"
                 } else {
-                    "🔁 자동이체 설정 ($activeFixedCount/${allFixed.size})"
+                    "🔁 전체 자동이체 ($activeFixedCount/${allFixed.size})"
                 }
 
                 val subTabBar = LinearLayout(this).apply {
@@ -1011,9 +1016,10 @@ class MainActivity : Activity() {
                 }
 
                 subTabBar.addView(makeSubTabBtn("🏦 계좌 목록", accountsSubTab == "list") {
-                    if (accountsSubTab != "list" || selectedAccountId != null) {
+                    if (accountsSubTab != "list" || selectedAccountId != null || isViewingAccountAutoTransfer) {
                         accountsSubTab = "list"
                         selectedAccountId = null
+                        isViewingAccountAutoTransfer = false
                         refreshUI()
                     }
                 })
@@ -1021,6 +1027,7 @@ class MainActivity : Activity() {
                     if (accountsSubTab != "auto") {
                         accountsSubTab = "auto"
                         selectedAccountId = null
+                        isViewingAccountAutoTransfer = false
                         refreshUI()
                     }
                 })
@@ -1037,33 +1044,65 @@ class MainActivity : Activity() {
                         expColor = expColor,
                         incColor = incColor,
                         trnColor = trnColor,
-                        nf = NumberFormat.getNumberInstance(Locale.KOREA)
+                        nf = NumberFormat.getNumberInstance(Locale.KOREA),
+                        filterAccount = null,
+                        onBackToAccount = null
                     )
                 } else {
-                    GyejwaScreen.render(
-                        activity = this,
-                        isDark = isDark,
-                        container = container,
-                        selectedAccountId = selectedAccountId,
-                        onSelectAccount = { id ->
-                            selectedAccountId = id
-                            refreshUI()
-                        },
-                        onRefresh = { refreshUI() },
-                        onRenderRecords = { target, list ->
-                            renderRecordCards(
-                                target,
-                                list,
-                                bgCard,
-                                textSecondary,
-                                incColor,
-                                expColor,
-                                trnColor,
-                                NumberFormat.getNumberInstance(Locale.KOREA),
-                                compact = false
-                            )
-                        }
-                    )
+                    val activeAcc = selectedAccountId?.let { id ->
+                        LedgerStorage.getAccounts(this).firstOrNull { it.id == id }
+                    }
+                    if (activeAcc != null && isViewingAccountAutoTransfer) {
+                        renderAutoTransferAndFixedPanel(
+                            isDark = isDark,
+                            rightContent = container,
+                            bgCard = bgCard,
+                            bgPill = bgPill,
+                            textPrimary = textPrimary,
+                            textSecondary = textSecondary,
+                            expColor = expColor,
+                            incColor = incColor,
+                            trnColor = trnColor,
+                            nf = NumberFormat.getNumberInstance(Locale.KOREA),
+                            filterAccount = activeAcc,
+                            onBackToAccount = {
+                                isViewingAccountAutoTransfer = false
+                                refreshUI()
+                            }
+                        )
+                    } else {
+                        isViewingAccountAutoTransfer = false
+                        GyejwaScreen.render(
+                            activity = this,
+                            isDark = isDark,
+                            container = container,
+                            selectedAccountId = selectedAccountId,
+                            onSelectAccount = { id ->
+                                selectedAccountId = id
+                                isViewingAccountAutoTransfer = false
+                                refreshUI()
+                            },
+                            onOpenAutoTransfer = { acc ->
+                                selectedAccountId = acc.id
+                                isViewingAccountAutoTransfer = true
+                                refreshUI()
+                            },
+                            onRefresh = { refreshUI() },
+                            onRenderRecords = { target, list ->
+                                renderRecordCards(
+                                    target,
+                                    list,
+                                    bgCard,
+                                    textSecondary,
+                                    incColor,
+                                    expColor,
+                                    trnColor,
+                                    NumberFormat.getNumberInstance(Locale.KOREA),
+                                    compact = false
+                                )
+                            }
+                        )
+                    }
                 }
                 scroll.addView(container)
                 contentHost.addView(scroll)
@@ -1116,8 +1155,9 @@ class MainActivity : Activity() {
                 setPadding(dp(4), dp(2), dp(4), dp(2))
                 setOnClickListener {
                     if (tabKey == "accounts") {
-                        val needsReset = (selectedAccountId != null)
+                        val needsReset = (selectedAccountId != null || isViewingAccountAutoTransfer)
                         selectedAccountId = null
+                        isViewingAccountAutoTransfer = false
                         if (currentTab != tabKey || needsReset) {
                             currentTab = tabKey
                             refreshUI()
@@ -2188,7 +2228,9 @@ class MainActivity : Activity() {
         expColor: Int,
         incColor: Int,
         trnColor: Int,
-        nf: NumberFormat
+        nf: NumberFormat,
+        filterAccount: AccountItem? = null,
+        onBackToAccount: (() -> Unit)? = null
     ) {
         val nowCal = Calendar.getInstance()
         val curYear = nowCal.get(Calendar.YEAR)
@@ -2197,7 +2239,43 @@ class MainActivity : Activity() {
         val daysInCurMonth = getMaxDayOfMonth(curYear, curMonth)
         val monthLabel = "${curYear}.${String.format(Locale.KOREA, "%02d", curMonth + 1)}"
 
-        val fixedList = LedgerStorage.getFixedExpenses(this)
+        val accounts = LedgerStorage.getAccounts(this)
+        val allFixedList = LedgerStorage.getFixedExpenses(this)
+        val fixedList = if (filterAccount != null) {
+            allFixedList.filter { GyejwaScreen.isRuleLinkedToAccount(this, it, filterAccount) }
+        } else {
+            allFixedList
+        }
+
+        if (filterAccount != null && onBackToAccount != null) {
+            val accTitle = if (filterAccount.institution.isNotBlank()) {
+                "${filterAccount.name} · ${filterAccount.institution}"
+            } else {
+                filterAccount.name
+            }
+            val headerBar = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+            }
+            headerBar.addView(makePillButton(isDark, "← $accTitle") {
+                onBackToAccount()
+            })
+            headerBar.addView(View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(0, dp(1), 1f)
+            })
+            headerBar.addView(TextView(this).apply {
+                text = "자동이체 설정 (${fixedList.size})"
+                setTextColor(textSecondary)
+                textSize = sp(12f)
+                setTypeface(null, Typeface.BOLD)
+            })
+            rightContent.addView(headerBar)
+        }
+
         val allRecords = LedgerStorage.getRecords(this)
 
         val thisMonthRecords = mutableListOf<Pair<JSONObject, Int>>()
@@ -2220,13 +2298,10 @@ class MainActivity : Activity() {
         }
 
         fun matchesFixedRecord(fe: FixedExpenseItem, r: JSONObject): Boolean {
-            val rawKw = fe.keyword.ifBlank { fe.title }
+            val rawKw = fe.keyword.trim()
             val kwGroups = rawKw.split("|", "\n")
                 .map { grp -> grp.split(",").map { it.trim().lowercase(Locale.KOREA) }.filter { it.isNotEmpty() } }
                 .filter { it.isNotEmpty() }
-            val titleLower = fe.title.trim().lowercase(Locale.KOREA)
-            val merchantLower = fe.merchant.trim().lowercase(Locale.KOREA)
-            val toAccLower = fe.toAccount.trim().lowercase(Locale.KOREA)
 
             val hay = listOf(
                 r.optString("title", ""),
@@ -2236,15 +2311,22 @@ class MainActivity : Activity() {
                 r.optString("item", ""),
                 r.optString("raw", "")
             ).joinToString(" ").lowercase(Locale.KOREA)
+
+            if (kwGroups.isNotEmpty()) {
+                return kwGroups.any { grp -> grp.all { tok -> hay.contains(tok) } }
+            }
+
+            val titleLower = fe.title.trim().lowercase(Locale.KOREA)
+            val merchantLower = fe.merchant.trim().lowercase(Locale.KOREA)
+            val toAccLower = fe.toAccount.trim().lowercase(Locale.KOREA)
             val amt = r.optLong("amount", 0L)
 
-            val groupMatched = kwGroups.any { grp -> grp.all { tok -> hay.contains(tok) } }
             val titleMatched = titleLower.isNotEmpty() && hay.contains(titleLower)
             val merchantMatched = merchantLower.isNotEmpty() && hay.contains(merchantLower)
             val accountAmtMatched = toAccLower.isNotEmpty() && hay.contains(toAccLower) &&
                 kotlin.math.abs(amt - fe.amount) <= 1000L
 
-            return groupMatched || titleMatched || merchantMatched || accountAmtMatched
+            return titleMatched || merchantMatched || accountAmtMatched
         }
 
         var plannedTotal = 0L
@@ -2260,7 +2342,7 @@ class MainActivity : Activity() {
                     item = fe,
                     meta = meta,
                     isDone = false,
-                    effectiveAmt = fe.amount,
+                    matchedActualAmt = null,
                     doneCountThisMonth = 0,
                     badgeText = "⏸ 일시정지",
                     badgeColor = textSecondary,
@@ -2270,7 +2352,9 @@ class MainActivity : Activity() {
                 when (meta.cycle) {
                     "DAILY" -> {
                         val monthMatches = thisMonthRecords.filter { (r, _) -> matchesFixedRecord(fe, r) }
-                        val todayMatch = monthMatches.firstOrNull { (_, rDay) -> rDay == curDay }
+                        val todayMatch = monthMatches
+                            .filter { (_, rDay) -> rDay == curDay }
+                            .minByOrNull { (r, _) -> kotlin.math.abs(r.optLong("amount", fe.amount) - fe.amount) }
                         val isDoneToday = todayMatch != null
                         val monthDoneAmt = monthMatches.sumOf { (r, _) -> r.optLong("amount", fe.amount) }
                         val monthPlannedAmt = fe.amount * daysInCurMonth
@@ -2287,7 +2371,7 @@ class MainActivity : Activity() {
                             item = fe,
                             meta = meta,
                             isDone = isDoneToday,
-                            effectiveAmt = todayMatch?.first?.optLong("amount", fe.amount) ?: fe.amount,
+                            matchedActualAmt = todayMatch?.first?.optLong("amount", fe.amount),
                             doneCountThisMonth = monthMatches.size,
                             badgeText = badge,
                             badgeColor = if (isDoneToday) incColor else expColor,
@@ -2297,15 +2381,17 @@ class MainActivity : Activity() {
                     "YEARLY" -> {
                         val targetMonthIdx = (meta.payMonth - 1).coerceIn(0, 11)
                         val targetDay = resolveBoundDay(curYear, targetMonthIdx, fe.startDay, isEnd = false)
-                        val yearMatch = thisYearRecords.firstOrNull { (r, _, _) -> matchesFixedRecord(fe, r) }
+                        val yearMatch = thisYearRecords
+                            .filter { (r, _, _) -> matchesFixedRecord(fe, r) }
+                            .minByOrNull { (r, _, _) -> kotlin.math.abs(r.optLong("amount", fe.amount) - fe.amount) }
                         val isTargetMonthNow = (targetMonthIdx == curMonth)
                         val isDone = yearMatch != null
-                        val effectiveAmt = yearMatch?.first?.optLong("amount", fe.amount) ?: fe.amount
+                        val matchedAmt = yearMatch?.first?.optLong("amount", fe.amount)
 
                         if (isTargetMonthNow) {
                             plannedTotal += fe.amount
                             if (isDone) {
-                                doneTotal += effectiveAmt
+                                doneTotal += (matchedAmt ?: fe.amount)
                             } else {
                                 remainingTotal += fe.amount
                             }
@@ -2327,7 +2413,7 @@ class MainActivity : Activity() {
                             item = fe,
                             meta = meta,
                             isDone = isDone,
-                            effectiveAmt = effectiveAmt,
+                            matchedActualAmt = matchedAmt,
                             doneCountThisMonth = if (isDone) 1 else 0,
                             badgeText = badge,
                             badgeColor = bColor,
@@ -2336,12 +2422,14 @@ class MainActivity : Activity() {
                     }
                     else -> {
                         val targetDay = resolveBoundDay(curYear, curMonth, fe.startDay, isEnd = false)
-                        val matchedEntry = thisMonthRecords.firstOrNull { (r, _) -> matchesFixedRecord(fe, r) }
+                        val matchedEntry = thisMonthRecords
+                            .filter { (r, _) -> matchesFixedRecord(fe, r) }
+                            .minByOrNull { (r, _) -> kotlin.math.abs(r.optLong("amount", fe.amount) - fe.amount) }
                         val isDone = matchedEntry != null
-                        val effectiveAmt = matchedEntry?.first?.optLong("amount", fe.amount) ?: fe.amount
+                        val matchedAmt = matchedEntry?.first?.optLong("amount", fe.amount)
                         plannedTotal += fe.amount
                         if (isDone) {
-                            doneTotal += effectiveAmt
+                            doneTotal += (matchedAmt ?: fe.amount)
                         } else {
                             remainingTotal += fe.amount
                         }
@@ -2357,7 +2445,7 @@ class MainActivity : Activity() {
                             item = fe,
                             meta = meta,
                             isDone = isDone,
-                            effectiveAmt = effectiveAmt,
+                            matchedActualAmt = matchedAmt,
                             doneCountThisMonth = if (isDone) 1 else 0,
                             badgeText = badge,
                             badgeColor = bColor,
@@ -2383,8 +2471,9 @@ class MainActivity : Activity() {
         }
 
         summaryCard.addView(TextView(this).apply {
+            val scopePrefix = if (filterAccount != null) "[${filterAccount.name}] " else "전체 "
             val statusSummary = if (pausedCount > 0) " · 활성 ${activeCount} / 중지 ${pausedCount}" else ""
-            text = "$monthLabel 정기 자동이체 · 고정 지출 예정 합계$statusSummary"
+            text = "$monthLabel ${scopePrefix}정기 자동이체 · 고정 지출 예정 합계$statusSummary"
             setTextColor(textSecondary)
             textSize = sp(11f)
             gravity = Gravity.CENTER
@@ -2419,7 +2508,11 @@ class MainActivity : Activity() {
         summaryCard.addView(subRow)
 
         summaryCard.addView(TextView(this).apply {
-            text = "스위치를 끄면 건너뛰는 기간 동안 예정 합계·자동 인식에서 제외됩니다."
+            text = if (filterAccount != null) {
+                "이 통장에 등록한 자동이체는 상단 [전체 자동이체]에서도 함께 모아볼 수 있습니다."
+            } else {
+                "각 통장에서 추가한 모든 자동이체 목록입니다. 스위치를 끄면 예정 합계·자동 인식에서 제외됩니다."
+            }
             setTextColor(textSecondary)
             textSize = sp(10.5f)
             gravity = Gravity.CENTER
@@ -2436,13 +2529,17 @@ class MainActivity : Activity() {
             ).apply { bottomMargin = dp(8) }
         }
         topBtnRow.addView(makePillButton(isDark, "+ 자동이체·고정 규칙 추가", isActive = true) {
-            showFixedExpenseTemplateDialog(null)
+            showFixedExpenseTemplateDialog(null, filterAccount)
         })
         rightContent.addView(topBtnRow)
 
         if (statusList.isEmpty()) {
             rightContent.addView(TextView(this).apply {
-                text = "등록된 자동이체 · 고정 규칙이 없습니다.\n'+ 자동이체·고정 규칙 추가'로 매일·매달·매년(연회비) 규칙을 등록해 보세요."
+                text = if (filterAccount != null) {
+                    "\"${filterAccount.name}\" 통장에 등록된 자동이체가 없습니다.\n'+ 자동이체·고정 규칙 추가'로 이 통장의 자동이체를 등록해 보세요."
+                } else {
+                    "등록된 자동이체 · 고정 규칙이 없습니다.\n각 통장 안의 [자동이체 설정]이나 위 버튼으로 규칙을 추가해 보세요."
+                }
                 setTextColor(textSecondary)
                 textSize = sp(12f)
                 gravity = Gravity.CENTER
@@ -2458,6 +2555,7 @@ class MainActivity : Activity() {
             val normCat = NotificationParser.normalizeCategory(fe.category.ifBlank { "고정 지출" })
             val typeTagText = if (isTransferRule) "⇄ 이체" else "- 지출"
             val typeTagColor = if (!meta.enabled) textSecondary else if (isTransferRule) trnColor else expColor
+            val linkedAcc = GyejwaScreen.resolveLinkedAccount(this, fe, accounts)
 
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -2508,6 +2606,21 @@ class MainActivity : Activity() {
                 setPadding(0, dp(2), 0, 0)
             })
 
+            if (filterAccount == null && linkedAcc != null) {
+                val accLabel = if (linkedAcc.institution.isNotBlank()) {
+                    "${linkedAcc.name} (${linkedAcc.institution})"
+                } else {
+                    linkedAcc.name
+                }
+                infoCol.addView(TextView(this).apply {
+                    text = "연결 통장: $accLabel"
+                    setTextColor(trnColor)
+                    textSize = sp(11f)
+                    setTypeface(null, Typeface.BOLD)
+                    setPadding(0, dp(2), 0, 0)
+                })
+            }
+
             val flowSummary = when {
                 fe.fromAccount.isNotEmpty() && fe.toAccount.isNotEmpty() ->
                     "경로: ${fe.fromAccount} → ${fe.toAccount}"
@@ -2540,6 +2653,10 @@ class MainActivity : Activity() {
             val rightCol = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.END
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
             }
             rightCol.addView(makeToggleSwitch(isDark, meta.enabled) {
                 val nextState = !meta.enabled
@@ -2549,12 +2666,34 @@ class MainActivity : Activity() {
                 Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
             })
             rightCol.addView(TextView(this).apply {
-                text = "${nf.format(st.effectiveAmt)}원"
+                text = "${nf.format(fe.amount)}원"
                 setTextColor(if (!meta.enabled) textSecondary else if (st.isDone) incColor else typeTagColor)
-                textSize = sp(13.5f)
+                textSize = sp(14f)
                 setTypeface(null, Typeface.BOLD)
+                isSingleLine = true
+                maxLines = 1
+                gravity = Gravity.END
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
                 setPadding(0, dp(6), 0, 0)
             })
+            if (st.isDone && st.matchedActualAmt != null && st.matchedActualAmt != fe.amount) {
+                rightCol.addView(TextView(this).apply {
+                    text = "실결제 ${nf.format(st.matchedActualAmt)}원"
+                    setTextColor(textSecondary)
+                    textSize = sp(10.5f)
+                    isSingleLine = true
+                    maxLines = 1
+                    gravity = Gravity.END
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                    setPadding(0, dp(1), 0, 0)
+                })
+            }
             topLine.addView(rightCol)
             card.addView(topLine)
 
@@ -2638,7 +2777,7 @@ class MainActivity : Activity() {
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { rightMargin = dp(6) }
                 setOnClickListener {
-                    showFixedExpenseTemplateDialog(fe)
+                    showFixedExpenseTemplateDialog(fe, filterAccount)
                 }
             }
             btnRow.addView(editFixedBtn)
@@ -2652,6 +2791,7 @@ class MainActivity : Activity() {
                 setOnClickListener {
                     LedgerStorage.removeFixedExpense(this@MainActivity, fe.id)
                     FixedRuleMetaStore.removeMeta(this@MainActivity, fe.id)
+                    GyejwaScreen.removeLinkedAccountId(this@MainActivity, fe.id)
                     refreshUI()
                 }
             }
@@ -2665,7 +2805,7 @@ class MainActivity : Activity() {
     // ===== [2/4 끝 · 바로 아래 새 줄에 3/4를 이어서 붙여넣으세요] =====
     // ===== [3/4 시작] =====
 
-    private fun showFixedExpenseTemplateDialog(existing: FixedExpenseItem?) {
+    private fun showFixedExpenseTemplateDialog(existing: FixedExpenseItem?, defaultAccount: AccountItem? = null) {
         val isDark = LedgerStorage.isDarkMode(this)
         val labelColor = if (isDark) Color.parseColor("#F5F5F7") else Color.parseColor("#111827")
         val secColor = if (isDark) Color.parseColor("#98989D") else Color.parseColor("#6B7280")
@@ -2673,6 +2813,13 @@ class MainActivity : Activity() {
         val subCardBg = if (isDark) Color.parseColor("#1B1B1E") else Color.WHITE
 
         val nowCal = Calendar.getInstance()
+        val accounts = LedgerStorage.getAccounts(this)
+        val existingLinkedAcc = if (existing != null) {
+            GyejwaScreen.resolveLinkedAccount(this, existing, accounts)
+        } else {
+            defaultAccount
+        }
+
         val initMeta = if (existing != null) {
             FixedRuleMetaStore.getMeta(this, existing.id)
         } else {
@@ -2761,6 +2908,29 @@ class MainActivity : Activity() {
         basicCard.addView(basicHeaderRow)
 
         val titleEdit = addField(basicCard, "규칙 이름 (목록 제목)", existing?.title ?: "", "예: 카드 연회비, 적금 자동이체, 월세, 관리비")
+
+        basicCard.addView(TextView(this).apply {
+            text = "연결 통장 (해당 통장 안 자동이체 목록에 표시)"
+            textSize = sp(11.5f)
+            setTextColor(secColor)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, dp(8), 0, dp(3))
+        })
+
+        val accountLabels = listOf("연결 통장 없음 (전체 자동이체만)") + accounts.map { acc ->
+            if (acc.institution.isNotBlank()) "${acc.name} · ${acc.institution}" else acc.name
+        }
+        val initAccIdx = existingLinkedAcc?.let { linked ->
+            val found = accounts.indexOfFirst { it.id == linked.id }
+            if (found >= 0) found + 1 else 0
+        } ?: 0
+        val accountSpinner = makeThemedSpinner(isDark, accountLabels, initAccIdx).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        basicCard.addView(accountSpinner)
 
         basicCard.addView(TextView(this).apply {
             text = "거래 종류 및 카테고리 (기본: 고정 지출 자동 반영)"
@@ -2909,10 +3079,11 @@ class MainActivity : Activity() {
             existing?.merchant ?: "",
             "비워두면 규칙 이름과 동일하게 기록"
         )
+        val defaultFromText = existing?.fromAccount ?: (defaultAccount?.institution?.ifBlank { defaultAccount.name } ?: "")
         val fromAccEdit = addField(
             presetCard,
             "보낸 곳 / 출금 계좌 · 결제수단 (선택)",
-            existing?.fromAccount ?: "",
+            defaultFromText,
             "예: 농협, 토스뱅크"
         )
         val toAccEdit = addField(
@@ -3070,6 +3241,9 @@ class MainActivity : Activity() {
                 val actionCode = if (typeSpinner.selectedItemPosition == 1) "trn" else "exp"
                 val selectedCat = NotificationParser.normalizeCategory(catSpinner.selectedItem.toString())
 
+                val chosenAccPos = accountSpinner.selectedItemPosition
+                val chosenAcc = if (chosenAccPos in 1..accounts.size) accounts[chosenAccPos - 1] else null
+
                 val chosenCyclePos = cycleSpinner.selectedItemPosition
                 val cycleCode = when (chosenCyclePos) {
                     0 -> "DAILY"
@@ -3086,6 +3260,9 @@ class MainActivity : Activity() {
                 val chosenMin = minuteSpinner.selectedItemPosition.coerceIn(0, 59)
 
                 if (title.isNotEmpty() && amt > 0L) {
+                    val resolvedFromAcc = fromAccEdit.text.toString().trim().ifEmpty {
+                        chosenAcc?.institution?.ifBlank { chosenAcc.name }.orEmpty()
+                    }
                     val item = FixedExpenseItem(
                         id = existing?.id ?: "",
                         title = title,
@@ -3096,7 +3273,7 @@ class MainActivity : Activity() {
                         actionType = actionCode,
                         category = selectedCat,
                         merchant = merchantEdit.text.toString().trim(),
-                        fromAccount = fromAccEdit.text.toString().trim(),
+                        fromAccount = resolvedFromAcc,
                         toAccount = toAccEdit.text.toString().trim(),
                         excludeWords = excludeEdit.text.toString().trim(),
                         amountMode = "FIXED"
@@ -3124,6 +3301,7 @@ class MainActivity : Activity() {
                                 payMinute = chosenMin
                             )
                         )
+                        GyejwaScreen.setLinkedAccountId(this, savedId, chosenAcc?.id.orEmpty())
                     }
 
                     val fixedApplied = if (isRuleEnabled) applyFixedRulesToExistingRecords() else 0
