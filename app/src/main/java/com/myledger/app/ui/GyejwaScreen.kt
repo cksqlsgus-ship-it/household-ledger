@@ -3,6 +3,7 @@ package com.myledger.app
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.text.InputType
@@ -20,12 +21,94 @@ import java.util.Locale
 
 object GyejwaScreen {
 
+    private const val PREF_RULE_ACCOUNT_LINK = "ledger_fixed_rule_account_link_prefs"
+    private const val KEY_LINK_MAP = "rule_to_account_id_map"
+
+    private fun loadLinkMap(context: Context): JSONObject {
+        val prefs = context.getSharedPreferences(PREF_RULE_ACCOUNT_LINK, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_LINK_MAP, "{}").orEmpty()
+        return try {
+            JSONObject(raw)
+        } catch (_: Exception) {
+            JSONObject()
+        }
+    }
+
+    private fun saveLinkMap(context: Context, map: JSONObject) {
+        val prefs = context.getSharedPreferences(PREF_RULE_ACCOUNT_LINK, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_LINK_MAP, map.toString()).apply()
+    }
+
+    fun getLinkedAccountId(context: Context, ruleId: String): String {
+        if (ruleId.isBlank()) return ""
+        return loadLinkMap(context).optString(ruleId, "").trim()
+    }
+
+    fun setLinkedAccountId(context: Context, ruleId: String, accountId: String) {
+        if (ruleId.isBlank()) return
+        val map = loadLinkMap(context)
+        val cleanAccId = accountId.trim()
+        if (cleanAccId.isEmpty()) {
+            map.remove(ruleId)
+        } else {
+            map.put(ruleId, cleanAccId)
+        }
+        saveLinkMap(context, map)
+    }
+
+    fun removeLinkedAccountId(context: Context, ruleId: String) {
+        if (ruleId.isBlank()) return
+        val map = loadLinkMap(context)
+        if (map.has(ruleId)) {
+            map.remove(ruleId)
+            saveLinkMap(context, map)
+        }
+    }
+
+    fun isRuleLinkedToAccount(
+        context: Context,
+        rule: FixedExpenseItem,
+        account: AccountItem
+    ): Boolean {
+        val savedAccId = getLinkedAccountId(context, rule.id)
+        if (savedAccId.isNotEmpty()) {
+            return savedAccId == account.id
+        }
+        val fromLower = rule.fromAccount.trim().lowercase(Locale.KOREA)
+        if (fromLower.isEmpty()) return false
+
+        val accTokens = mutableListOf<String>().apply {
+            if (account.name.isNotBlank()) add(account.name.trim().lowercase(Locale.KOREA))
+            if (account.institution.isNotBlank()) add(account.institution.trim().lowercase(Locale.KOREA))
+            account.keywords.split(",", "\n", "|")
+                .map { it.trim().lowercase(Locale.KOREA) }
+                .filter { it.isNotEmpty() }
+                .forEach { add(it) }
+        }.distinct()
+
+        return accTokens.any { tok -> fromLower.contains(tok) || tok.contains(fromLower) }
+    }
+
+    fun resolveLinkedAccount(
+        context: Context,
+        rule: FixedExpenseItem,
+        accounts: List<AccountItem>
+    ): AccountItem? {
+        val savedAccId = getLinkedAccountId(context, rule.id)
+        if (savedAccId.isNotEmpty()) {
+            val direct = accounts.firstOrNull { it.id == savedAccId }
+            if (direct != null) return direct
+        }
+        return accounts.firstOrNull { isRuleLinkedToAccount(context, rule, it) }
+    }
+
     fun render(
         activity: Activity,
         isDark: Boolean,
         container: LinearLayout,
         selectedAccountId: String?,
         onSelectAccount: (String?) -> Unit,
+        onOpenAutoTransfer: (AccountItem) -> Unit,
         onRefresh: () -> Unit,
         onRenderRecords: (LinearLayout, List<JSONObject>) -> Unit
     ) {
@@ -54,6 +137,7 @@ object GyejwaScreen {
                 trnColor = trnColor,
                 nf = nf,
                 onBack = { onSelectAccount(null) },
+                onOpenAutoTransfer = { onOpenAutoTransfer(activeAccount) },
                 onRefresh = onRefresh,
                 onRenderRecords = onRenderRecords
             )
@@ -109,6 +193,7 @@ object GyejwaScreen {
             return
         }
 
+        val allFixed = LedgerStorage.getFixedExpenses(activity)
         val widthDp = (activity.resources.displayMetrics.widthPixels / activity.resources.displayMetrics.density).toInt()
         val columns = if (widthDp >= 600) 2 else 1
 
@@ -127,6 +212,8 @@ object GyejwaScreen {
                 if (accIndex < accounts.size) {
                     val acc = accounts[accIndex]
                     val summary = LedgerStorage.calculateAccountSummary(activity, acc)
+                    val linkedAutoCount = allFixed.count { isRuleLinkedToAccount(activity, it, acc) }
+
                     val card = LinearLayout(activity).apply {
                         orientation = LinearLayout.VERTICAL
                         background = CommonUi.roundBg(activity, bgCard, 16)
@@ -143,14 +230,29 @@ object GyejwaScreen {
                         setOnClickListener { onSelectAccount(acc.id) }
                     }
 
-                    val topMeta = if (acc.institution.isNotBlank()) "${acc.name} · ${acc.institution}" else acc.name
-                    card.addView(TextView(activity).apply {
+                    val topRow = LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    val topMeta = if (acc.institution.isNotBlank()) "${acc.name} ·${acc.institution}" else acc.name
+                    topRow.addView(TextView(activity).apply {
                         text = topMeta
                         setTextColor(textPrimary)
                         textSize = CommonUi.sp(activity, 14f)
                         setTypeface(null, Typeface.BOLD)
                         isSingleLine = true
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                     })
+                    if (linkedAutoCount > 0) {
+                        topRow.addView(TextView(activity).apply {
+                            text = "자동이체 ${linkedAutoCount}건"
+                            setTextColor(trnColor)
+                            textSize = CommonUi.sp(activity, 11f)
+                            setTypeface(null, Typeface.BOLD)
+                            isSingleLine = true
+                        })
+                    }
+                    card.addView(topRow)
 
                     card.addView(TextView(activity).apply {
                         text = "${nf.format(summary.balance)}원"
@@ -207,10 +309,19 @@ object GyejwaScreen {
         trnColor: Int,
         nf: NumberFormat,
         onBack: () -> Unit,
+        onOpenAutoTransfer: () -> Unit,
         onRefresh: () -> Unit,
         onRenderRecords: (LinearLayout, List<JSONObject>) -> Unit
     ) {
         val summary = LedgerStorage.calculateAccountSummary(activity, account)
+        val linkedRules = LedgerStorage.getFixedExpenses(activity).filter {
+            isRuleLinkedToAccount(activity, it, account)
+        }
+        val autoBtnLabel = if (linkedRules.isNotEmpty()) {
+            "자동이체 설정 (${linkedRules.size})"
+        } else {
+            "자동이체 설정"
+        }
 
         val topBar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -224,8 +335,8 @@ object GyejwaScreen {
         topBar.addView(View(activity).apply {
             layoutParams = LinearLayout.LayoutParams(0, CommonUi.dp(activity, 1), 1f)
         })
-        topBar.addView(CommonUi.makePillButton(activity, isDark, "자동이체 설정") {
-            showAutoTransferDialog(activity, isDark, account, onRefresh)
+        topBar.addView(CommonUi.makePillButton(activity, isDark, autoBtnLabel, isActive = linkedRules.isNotEmpty()) {
+            onOpenAutoTransfer()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -261,7 +372,7 @@ object GyejwaScreen {
             ).apply { bottomMargin = CommonUi.dp(activity, 10) }
         }
 
-        val titleStr = if (account.institution.isNotBlank()) "${account.name} · ${account.institution}" else account.name
+        val titleStr = if (account.institution.isNotBlank()) "${account.name} ·${account.institution}" else account.name
         detailSummaryCard.addView(TextView(activity).apply {
             text = titleStr
             setTextColor(textSecondary)
@@ -300,256 +411,4 @@ object GyejwaScreen {
         detailSummaryCard.addView(ioRow)
 
         detailSummaryCard.addView(TextView(activity).apply {
-            text = "시작 잔액 ${nf.format(account.initialBalance)}원 · 키워드: ${account.keywords}"
-            setTextColor(textSecondary)
-            textSize = CommonUi.sp(activity, 11f)
-            gravity = Gravity.CENTER
-            setPadding(0, CommonUi.dp(activity, 8), 0, 0)
-        })
-
-        if (account.autoTransferNote.isNotBlank()) {
-            detailSummaryCard.addView(TextView(activity).apply {
-                text = "자동이체 메모: ${account.autoTransferNote}"
-                setTextColor(trnColor)
-                textSize = CommonUi.sp(activity, 11.5f)
-                setTypeface(null, Typeface.BOLD)
-                gravity = Gravity.CENTER
-                setPadding(0, CommonUi.dp(activity, 4), 0, 0)
-            })
-        }
-        container.addView(detailSummaryCard)
-
-        container.addView(TextView(activity).apply {
-            text = "계좌 결제·이체 내역 ${summary.matchedRecords.size}건 (눌러서 세부 품목 · 수정)"
-            setTextColor(textSecondary)
-            textSize = CommonUi.sp(activity, 12f)
-            setTypeface(null, Typeface.BOLD)
-            setPadding(CommonUi.dp(activity, 4), CommonUi.dp(activity, 4), CommonUi.dp(activity, 4), CommonUi.dp(activity, 6))
-        })
-
-        onRenderRecords(container, summary.matchedRecords)
-    }
-
-    private fun showAddDialog(activity: Activity, isDark: Boolean, onSaved: () -> Unit) {
-        val labelColor = if (isDark) Color.parseColor("#E5E7EB") else Color.parseColor("#374151")
-
-        val scroll = ScrollView(activity)
-        val box = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(CommonUi.dp(activity, 18), CommonUi.dp(activity, 14), CommonUi.dp(activity, 18), CommonUi.dp(activity, 10))
-        }
-
-        fun addField(label: String, hintStr: String, isSignedNumber: Boolean = false): EditText {
-            box.addView(TextView(activity).apply {
-                text = label
-                textSize = CommonUi.sp(activity, 12f)
-                setTextColor(labelColor)
-                setTypeface(null, Typeface.BOLD)
-                setPadding(0, CommonUi.dp(activity, 6), 0, CommonUi.dp(activity, 3))
-            })
-            val edit = EditText(activity).apply {
-                hint = hintStr
-                textSize = CommonUi.sp(activity, 14f)
-                if (isSignedNumber) {
-                    inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
-                }
-                CommonUi.styleDialogEditText(activity, this, isDark)
-            }
-            box.addView(edit)
-            return edit
-        }
-
-        val nameEdit = addField("통장 이름", "예: 월급 통장, 생활비 통장, 여가 통장")
-        val instEdit = addField("은행 / 증권사", "예: 토스뱅크, 국민은행, 한국투자증권")
-        val initBalEdit = addField("시작 잔액 (원)", "숫자만 입력 (예: 1000000)", isSignedNumber = true)
-        val kwEdit = addField("자동 매칭 키워드 (쉼표로 구분)", "예: 생활비, 토뱅, 이정*")
-        val autoNoteEdit = addField("자동이체 설정 메모 (선택)", "예: 매월 25일 월급통장에서 80만원 입금")
-
-        scroll.addView(box)
-
-        AlertDialog.Builder(activity, CommonUi.getDialogTheme(isDark))
-            .setTitle("계좌 추가")
-            .setView(scroll)
-            .setPositiveButton("저장") { _, _ ->
-                val name = nameEdit.text.toString().trim()
-                val inst = instEdit.text.toString().trim()
-                val initBal = initBalEdit.text.toString().trim().toLongOrNull() ?: 0L
-                val kw = kwEdit.text.toString().trim().ifEmpty { name }
-                val note = autoNoteEdit.text.toString().trim()
-                if (name.isNotEmpty()) {
-                    LedgerStorage.addAccount(activity, name, inst, initBal, kw, note)
-                    onSaved()
-                } else {
-                    Toast.makeText(activity, "통장 이름을 입력해 주세요.", Toast.LENGTH_SHORT).show()
-                }
-            }
-            .setNegativeButton("취소", null)
-            .show()
-    }
-
-    private fun showEditDialog(
-        activity: Activity,
-        isDark: Boolean,
-        account: AccountItem,
-        onDeleted: () -> Unit,
-        onSaved: () -> Unit
-    ) {
-        val labelColor = if (isDark) Color.parseColor("#E5E7EB") else Color.parseColor("#374151")
-
-        val scroll = ScrollView(activity)
-        val box = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(CommonUi.dp(activity, 18), CommonUi.dp(activity, 14), CommonUi.dp(activity, 18), CommonUi.dp(activity, 10))
-        }
-
-        fun addField(label: String, initial: String, isSignedNumber: Boolean = false): EditText {
-            box.addView(TextView(activity).apply {
-                text = label
-                textSize = CommonUi.sp(activity, 12f)
-                setTextColor(labelColor)
-                setTypeface(null, Typeface.BOLD)
-                setPadding(0, CommonUi.dp(activity, 6), 0, CommonUi.dp(activity, 3))
-            })
-            val edit = EditText(activity).apply {
-                setText(initial)
-                textSize = CommonUi.sp(activity, 14f)
-                if (isSignedNumber) {
-                    inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
-                }
-                CommonUi.styleDialogEditText(activity, this, isDark)
-            }
-            box.addView(edit)
-            return edit
-        }
-
-        val nameEdit = addField("통장 이름", account.name)
-        val instEdit = addField("은행 / 증권사", account.institution)
-        val initBalEdit = addField("시작 잔액 (원)", account.initialBalance.toString(), isSignedNumber = true)
-        val kwEdit = addField("자동 매칭 키워드", account.keywords)
-        val autoNoteEdit = addField("자동이체 설정 메모", account.autoTransferNote)
-
-        var dialogRef: AlertDialog? = null
-        val deleteBtn = CommonUi.makePillButton(activity, isDark, "계좌 삭제", isActive = false) {
-            AlertDialog.Builder(activity, CommonUi.getDialogTheme(isDark))
-                .setTitle("계좌 삭제")
-                .setMessage("\"${account.name}\" 계좌를 삭제할까요?")
-                .setPositiveButton("삭제") { _, _ ->
-                    LedgerStorage.removeAccount(activity, account.id)
-                    dialogRef?.dismiss()
-                    onDeleted()
-                }
-                .setNegativeButton("취소", null)
-                .show()
-        }.apply {
-            setTextColor(Color.parseColor("#E56B6F"))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = CommonUi.dp(activity, 14) }
-        }
-        box.addView(deleteBtn)
-
-        scroll.addView(box)
-
-        dialogRef = AlertDialog.Builder(activity, CommonUi.getDialogTheme(isDark))
-            .setTitle("계좌 정보 수정")
-            .setView(scroll)
-            .setPositiveButton("저장") { _, _ ->
-                val name = nameEdit.text.toString().trim()
-                if (name.isEmpty()) {
-                    Toast.makeText(activity, "통장 이름을 입력해 주세요.", Toast.LENGTH_SHORT).show()
-                    return@setPositiveButton
-                }
-                val inst = instEdit.text.toString().trim()
-                val initBal = initBalEdit.text.toString().trim().toLongOrNull() ?: account.initialBalance
-                val kw = kwEdit.text.toString().trim().ifEmpty { name }
-                val note = autoNoteEdit.text.toString().trim()
-                LedgerStorage.updateAccount(activity, account.id, name, inst, initBal, kw, note)
-                onSaved()
-            }
-            .setNegativeButton("취소", null)
-            .show()
-    }
-
-    private fun showAutoTransferDialog(activity: Activity, isDark: Boolean, account: AccountItem, onSaved: () -> Unit) {
-        val labelColor = if (isDark) Color.parseColor("#E5E7EB") else Color.parseColor("#374151")
-
-        val box = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(CommonUi.dp(activity, 18), CommonUi.dp(activity, 14), CommonUi.dp(activity, 18), CommonUi.dp(activity, 10))
-        }
-        box.addView(TextView(activity).apply {
-            text = "${account.name} 자동이체 설정 / 메모"
-            textSize = CommonUi.sp(activity, 12f)
-            setTextColor(labelColor)
-            setTypeface(null, Typeface.BOLD)
-            setPadding(0, 0, 0, CommonUi.dp(activity, 6))
-        })
-        val noteEdit = EditText(activity).apply {
-            setText(account.autoTransferNote)
-            hint = "예: 매월 25일 월급통장에서 800,000원 이체"
-            minLines = 2
-            CommonUi.styleDialogEditText(activity, this, isDark)
-        }
-        box.addView(noteEdit)
-
-        AlertDialog.Builder(activity, CommonUi.getDialogTheme(isDark))
-            .setTitle("자동이체 설정")
-            .setView(box)
-            .setPositiveButton("저장") { _, _ ->
-                LedgerStorage.updateAccount(
-                    activity,
-                    account.id,
-                    account.name,
-                    account.institution,
-                    account.initialBalance,
-                    account.keywords,
-                    noteEdit.text.toString().trim()
-                )
-                onSaved()
-            }
-            .setNegativeButton("취소", null)
-            .show()
-    }
-
-    private fun showKeywordsDialog(activity: Activity, isDark: Boolean, account: AccountItem, onSaved: () -> Unit) {
-        val labelColor = if (isDark) Color.parseColor("#E5E7EB") else Color.parseColor("#374151")
-
-        val box = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(CommonUi.dp(activity, 18), CommonUi.dp(activity, 14), CommonUi.dp(activity, 18), CommonUi.dp(activity, 10))
-        }
-        box.addView(TextView(activity).apply {
-            text = "알림/내역과 이 계좌를 연결할 키워드 (쉼표로 구분)"
-            textSize = CommonUi.sp(activity, 12f)
-            setTextColor(labelColor)
-            setTypeface(null, Typeface.BOLD)
-            setPadding(0, 0, 0, CommonUi.dp(activity, 6))
-        })
-        val kwEdit = EditText(activity).apply {
-            setText(account.keywords)
-            hint = "예: 생활비, 토뱅, 이정*"
-            CommonUi.styleDialogEditText(activity, this, isDark)
-        }
-        box.addView(kwEdit)
-
-        AlertDialog.Builder(activity, CommonUi.getDialogTheme(isDark))
-            .setTitle("키워드 수정")
-            .setView(box)
-            .setPositiveButton("저장") { _, _ ->
-                val kw = kwEdit.text.toString().trim().ifEmpty { account.name }
-                LedgerStorage.updateAccount(
-                    activity,
-                    account.id,
-                    account.name,
-                    account.institution,
-                    account.initialBalance,
-                    kw,
-                    account.autoTransferNote
-                )
-                onSaved()
-            }
-            .setNegativeButton("취소", null)
-            .show()
-    }
-}
+            text = "시작 잔액 ${nf.format(account.initialBalance)}원 · 키워드
