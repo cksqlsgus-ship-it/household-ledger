@@ -96,6 +96,12 @@ class MainActivity : Activity() {
         val isDeleted: Boolean
     )
 
+    private data class ReorderRowItem(
+        val id: String,
+        val title: String,
+        val subtitle: String
+    )
+
     private lateinit var rootLayout: LinearLayout
     private lateinit var contentHost: FrameLayout
     private lateinit var navDivider: View
@@ -148,6 +154,7 @@ class MainActivity : Activity() {
         )
         super.onCreate(savedInstanceState)
 
+        LedgerStorage.getCategories(this)
         LedgerStorage.ensureDefaultRules(this)
         LedgerStorage.ensureDefaultEmailPeriod(this)
 
@@ -283,6 +290,282 @@ class MainActivity : Activity() {
         }
 
         return null
+    }
+
+    private fun makeSmallOrderBtn(
+        isDark: Boolean,
+        symbol: String,
+        enabled: Boolean,
+        onClick: () -> Unit
+    ): TextView {
+        val bg = if (isDark) Color.parseColor("#3A3A3C") else Color.parseColor("#D1D5DB")
+        val fg = if (isDark) Color.parseColor("#F5F5F7") else Color.parseColor("#111827")
+        return TextView(this).apply {
+            text = symbol
+            textSize = sp(11f)
+            gravity = Gravity.CENTER
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(fg)
+            background = roundBg(bg, 8)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            alpha = if (enabled) 1f else 0.32f
+            isEnabled = enabled
+            setOnClickListener { if (enabled) onClick() }
+        }
+    }
+
+    private fun showReorderDialog(kind: String) {
+        captureScrollPositions()
+        val isDark = LedgerStorage.isDarkMode(this)
+        val textPrimary = if (isDark) Color.parseColor("#F5F5F7") else Color.parseColor("#111827")
+        val textSecondary = if (isDark) Color.parseColor("#98989D") else Color.parseColor("#6B7280")
+        val rowBg = if (isDark) Color.parseColor("#252528") else Color.parseColor("#F3F4F6")
+        val accentColor = Color.parseColor("#B93844")
+
+        val dialogTitle = when (kind) {
+            "templates" -> "🧩 양식 규칙 (템플릿) 순서 변경"
+            "rules" -> "🏷️ 단어 자동 분류 규칙 순서 변경"
+            "accounts" -> "🏦 통장 목록 순서 변경"
+            "cards" -> "💳 카드 목록 순서 변경"
+            "categories" -> "📂 카테고리 순서 변경"
+            "fixed" -> "🔁 자동이체 · 고정 규칙 순서 변경"
+            else -> "순서 변경"
+        }
+
+        val guideDesc = when (kind) {
+            "templates" -> "위쪽에 있을수록 먼저 검사되어 우선 적용됩니다. 구체적인 규칙을 위로 올려주세요."
+            "rules" -> "위쪽에 있을수록 먼저 적용됩니다. 중요한 통과·무시 규칙을 위쪽에 배치하세요."
+            "accounts" -> "계좌 탭과 통장 선택 목록에 표시되는 순서가 변경됩니다."
+            "cards" -> "카드 탭과 카드 선택 목록에 표시되는 순서가 변경됩니다."
+            "categories" -> "분석 탭, 차트, 내역 입력·수정 창의 카테고리 순서가 함께 변경됩니다."
+            "fixed" -> "자동이체 목록에 표시되고 알림과 매칭되는 우선순위가 변경됩니다."
+            else -> ""
+        }
+
+        fun loadItems(): List<ReorderRowItem> {
+            return when (kind) {
+                "templates" -> LedgerStorage.getParserTemplates(this).map { t ->
+                    val act = when (t.actionType) {
+                        "inc" -> "+수입"
+                        "trn" -> "⇄이체"
+                        "delete" -> "삭제"
+                        else -> "-지출"
+                    }
+                    ReorderRowItem(t.id, t.name, "$act · 포함: ${t.includeWords}")
+                }
+                "rules" -> LedgerStorage.getAutoRules(this).map { r ->
+                    val badge = when (r.action) {
+                        "pass" -> "통과"
+                        "ignore", "delete" -> "무시"
+                        "transfer" -> "이체"
+                        else -> NotificationParser.normalizeCategory(r.category)
+                    }
+                    val title = if (r.keyword.isNotBlank()) "포함: ${r.keyword}" else "무시: ${r.ignoreKeywords}"
+                    val sub = buildString {
+                        append("[$badge]")
+                        if (r.keyword.isNotBlank() && r.ignoreKeywords.isNotBlank()) {
+                            append(" · 무시: ${r.ignoreKeywords}")
+                        }
+                    }
+                    ReorderRowItem(r.id, title, sub)
+                }
+                "accounts" -> LedgerStorage.getAccounts(this).map { a ->
+                    ReorderRowItem(a.id, a.name, a.institution.ifBlank { "통장" })
+                }
+                "cards" -> LedgerStorage.getCards(this).map { c ->
+                    val tLabel = if (c.cardType == "check") "체크카드" else "신용카드"
+                    ReorderRowItem(c.id, c.name, "${c.issuer.ifBlank { "카드" }} · $tLabel")
+                }
+                "categories" -> LedgerStorage.getCategories(this).map { c ->
+                    ReorderRowItem(c, c, "카테고리")
+                }
+                "fixed" -> LedgerStorage.getFixedExpenses(this).map { fe ->
+                    val meta = FixedRuleMetaStore.getMeta(this, fe.id)
+                    val sched = formatFixedScheduleLabel(fe, meta)
+                    val st = if (meta.enabled) sched else "일시정지 · $sched"
+                    ReorderRowItem(fe.id, fe.title, "$st · ${fe.keyword}")
+                }
+                else -> emptyList()
+            }
+        }
+
+        fun moveDelta(id: String, delta: Int): Boolean {
+            return when (kind) {
+                "templates" -> LedgerStorage.moveParserTemplate(this, id, delta)
+                "rules" -> LedgerStorage.moveAutoRule(this, id, delta)
+                "accounts" -> LedgerStorage.moveAccount(this, id, delta)
+                "cards" -> LedgerStorage.moveCard(this, id, delta)
+                "categories" -> LedgerStorage.moveCategory(this, id, delta)
+                "fixed" -> LedgerStorage.moveFixedExpense(this, id, delta)
+                else -> false
+            }
+        }
+
+        fun moveEdge(id: String, toTop: Boolean): Boolean {
+            return when (kind) {
+                "templates" -> LedgerStorage.moveParserTemplateToEdge(this, id, toTop)
+                "rules" -> LedgerStorage.moveAutoRuleToEdge(this, id, toTop)
+                "accounts" -> LedgerStorage.moveAccountToEdge(this, id, toTop)
+                "cards" -> LedgerStorage.moveCardToEdge(this, id, toTop)
+                "categories" -> LedgerStorage.moveCategoryToEdge(this, id, toTop)
+                "fixed" -> LedgerStorage.moveFixedExpenseToEdge(this, id, toTop)
+                else -> false
+            }
+        }
+
+        val outer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(10), dp(14), dp(8))
+        }
+
+        outer.addView(TextView(this).apply {
+            text = guideDesc
+            textSize = sp(11.5f)
+            setTextColor(textSecondary)
+            setPadding(dp(2), 0, dp(2), dp(8))
+        })
+
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(380)
+            )
+        }
+        val listHost = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        scroll.addView(listHost)
+        outer.addView(scroll)
+
+        fun renderRows() {
+            val savedY = scroll.scrollY
+            listHost.removeAllViews()
+            val items = loadItems()
+            if (items.isEmpty()) {
+                listHost.addView(TextView(this).apply {
+                    text = "등록된 항목이 없습니다."
+                    textSize = sp(13f)
+                    setTextColor(textSecondary)
+                    gravity = Gravity.CENTER
+                    setPadding(0, dp(28), 0, dp(28))
+                })
+                return
+            }
+
+            items.forEachIndexed { idx, rowItem ->
+                val isFirst = (idx == 0)
+                val isLast = (idx == items.lastIndex)
+
+                val rowCard = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = roundBg(rowBg, 12)
+                    setPadding(dp(10), dp(8), dp(8), dp(8))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(6) }
+                }
+
+                rowCard.addView(TextView(this).apply {
+                    text = "#${idx + 1}"
+                    textSize = sp(11.5f)
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(accentColor)
+                    gravity = Gravity.CENTER
+                    layoutParams = LinearLayout.LayoutParams(dp(28), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        rightMargin = dp(6)
+                    }
+                })
+
+                val infoCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        rightMargin = dp(6)
+                    }
+                }
+                infoCol.addView(TextView(this).apply {
+                    text = rowItem.title
+                    textSize = sp(13.5f)
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(textPrimary)
+                    maxLines = 1
+                })
+                if (rowItem.subtitle.isNotBlank() && rowItem.subtitle != "카테고리") {
+                    infoCol.addView(TextView(this).apply {
+                        text = rowItem.subtitle
+                        textSize = sp(10.5f)
+                        setTextColor(textSecondary)
+                        maxLines = 1
+                    })
+                }
+                rowCard.addView(infoCol)
+
+                val btnRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                btnRow.addView(makeSmallOrderBtn(isDark, "⤒", !isFirst) {
+                    if (moveEdge(rowItem.id, toTop = true)) {
+                        renderRows()
+                        refreshUI()
+                    }
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { rightMargin = dp(3) }
+                })
+                btnRow.addView(makeSmallOrderBtn(isDark, "▲", !isFirst) {
+                    if (moveDelta(rowItem.id, -1)) {
+                        renderRows()
+                        refreshUI()
+                    }
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { rightMargin = dp(3) }
+                })
+                btnRow.addView(makeSmallOrderBtn(isDark, "▼", !isLast) {
+                    if (moveDelta(rowItem.id, 1)) {
+                        renderRows()
+                        refreshUI()
+                    }
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { rightMargin = dp(3) }
+                })
+                btnRow.addView(makeSmallOrderBtn(isDark, "⤓", !isLast) {
+                    if (moveEdge(rowItem.id, toTop = false)) {
+                        renderRows()
+                        refreshUI()
+                    }
+                })
+                rowCard.addView(btnRow)
+                listHost.addView(rowCard)
+            }
+            scroll.post { scroll.scrollTo(0, savedY) }
+        }
+
+        renderRows()
+
+        val builder = AlertDialog.Builder(this, getDialogTheme(isDark))
+            .setTitle(dialogTitle)
+            .setView(outer)
+            .setPositiveButton("완료") { _, _ -> refreshUI() }
+
+        if (kind == "categories") {
+            builder.setNeutralButton("기본 순서 복원") { _, _ ->
+                LedgerStorage.saveCategoryOrder(this, NotificationParser.DEFAULT_CATEGORIES)
+                refreshUI()
+                Toast.makeText(this, "카테고리를 기본 순서로 복원했습니다.", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        builder.show()
     }
 
     private fun getAllowedPackages(): List<String> {
@@ -1089,6 +1372,7 @@ class MainActivity : Activity() {
     private fun refreshUI() {
         captureScrollPositions()
         activeScrollViews.clear()
+        LedgerStorage.getCategories(this)
 
         val isDark = LedgerStorage.isDarkMode(this)
 
@@ -1225,6 +1509,20 @@ class MainActivity : Activity() {
                     } else {
                         isViewingAccountAutoTransfer = false
                         accountsScrollKey = if (activeAcc != null) "accounts_detail_${activeAcc.id}" else "accounts_list"
+                        if (activeAcc == null && LedgerStorage.getAccounts(this).size > 1) {
+                            val accOrderBar = LinearLayout(this).apply {
+                                orientation = LinearLayout.HORIZONTAL
+                                gravity = Gravity.END
+                                layoutParams = LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT
+                                ).apply { bottomMargin = dp(8) }
+                            }
+                            accOrderBar.addView(makePillButton(isDark, "↕ 통장 순서 변경") {
+                                showReorderDialog("accounts")
+                            })
+                            container.addView(accOrderBar)
+                        }
                         GyejwaScreen.render(
                             activity = this,
                             isDark = isDark,
@@ -1278,6 +1576,21 @@ class MainActivity : Activity() {
                 val expColor = if (isDark) Color.parseColor("#E56B6F") else Color.parseColor("#C83E4D")
                 val trnColor = if (isDark) Color.parseColor("#A78BFA") else Color.parseColor("#7C3AED")
                 val allBalMap = GyejwaScreen.computeAllAccountRecordBalances(this)
+
+                if (selectedCardId == null && LedgerStorage.getCards(this).size > 1) {
+                    val cardOrderBar = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.END
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(8) }
+                    }
+                    cardOrderBar.addView(makePillButton(isDark, "↕ 카드 순서 변경") {
+                        showReorderDialog("cards")
+                    })
+                    container.addView(cardOrderBar)
+                }
 
                 val cardsScrollKey = if (selectedCardId != null) "cards_detail_$selectedCardId" else "cards_list"
                 CardScreen.render(
@@ -2128,7 +2441,23 @@ class MainActivity : Activity() {
             setPadding(dp(6), dp(6), dp(6), dp(16))
         }
 
-        val leftCategories = listOf("전체") + NotificationParser.CATEGORIES
+        leftList.addView(TextView(this).apply {
+            text = "↕ 순서"
+            textSize = sp(11f)
+            gravity = Gravity.CENTER
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(textPrimary)
+            background = roundBg(bgPill, 10)
+            setPadding(dp(4), dp(6), dp(4), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) }
+            setOnClickListener { showReorderDialog("categories") }
+        })
+
+        val orderedCats = LedgerStorage.getCategories(this)
+        val leftCategories = listOf("전체") + orderedCats
         for (cat in leftCategories) {
             val isSelected = (cat == selectedAnalysisCategory)
             val cnt = if (cat == "전체") {
@@ -2441,7 +2770,7 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.HORIZONTAL
             }
 
-            for (cat in NotificationParser.CATEGORIES) {
+            for (cat in orderedCats) {
                 val isChecked = pieIncludedCategories.contains(cat)
                 val chip = TextView(this).apply {
                     text = if (isChecked) "✓ $cat" else cat
@@ -2938,6 +3267,16 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(8) }
         }
+        if (allFixedList.size > 1) {
+            topBtnRow.addView(makePillButton(isDark, "↕ 순서 변경") {
+                showReorderDialog("fixed")
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = dp(6) }
+            })
+        }
         topBtnRow.addView(makePillButton(isDark, "+ 자동이체·고정 규칙 추가", isActive = true) {
             showFixedExpenseTemplateDialog(null, filterAccount)
         })
@@ -2958,7 +3297,7 @@ class MainActivity : Activity() {
             return
         }
 
-        for (st in statusList) {
+        statusList.forEachIndexed { idx, st ->
             val fe = st.item
             val meta = st.meta
             val isIncRule = (fe.actionType == "inc")
@@ -3007,7 +3346,7 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER_VERTICAL
             }
             badgeRow.addView(TextView(this).apply {
-                text = "[${st.badgeText}] · ${st.scheduleLabel}  "
+                text = "#${idx + 1} [${st.badgeText}] · ${st.scheduleLabel}  "
                 setTextColor(st.badgeColor)
                 textSize = sp(10.5f)
                 setTypeface(null, Typeface.BOLD)
@@ -3156,12 +3495,34 @@ class MainActivity : Activity() {
 
             val btnRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.END
+                gravity = Gravity.CENTER_VERTICAL
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = dp(8) }
             }
+
+            if (statusList.size > 1) {
+                btnRow.addView(makeSmallOrderBtn(isDark, "▲", idx > 0) {
+                    if (LedgerStorage.swapFixedExpenses(this@MainActivity, fe.id, statusList[idx - 1].item.id)) {
+                        refreshUI()
+                    }
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { rightMargin = dp(4) }
+                })
+                btnRow.addView(makeSmallOrderBtn(isDark, "▼", idx < statusList.lastIndex) {
+                    if (LedgerStorage.swapFixedExpenses(this@MainActivity, fe.id, statusList[idx + 1].item.id)) {
+                        refreshUI()
+                    }
+                })
+            }
+
+            btnRow.addView(View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(0, dp(1), 1f)
+            })
 
             if (meta.enabled && !st.isDone && st.effectiveAmount > 0L) {
                 val recordNowBtn = TextView(this).apply {
@@ -3282,6 +3643,7 @@ class MainActivity : Activity() {
         val subCardBg = if (isDark) Color.parseColor("#1B1B1E") else Color.WHITE
         val greenColor = Color.parseColor("#34D399")
         val amberColor = Color.parseColor("#F59E0B")
+        val orderedCats = LedgerStorage.getCategories(this)
 
         val nowCal = Calendar.getInstance()
         val existingLinkedAcc = if (existing != null) {
@@ -3422,10 +3784,10 @@ class MainActivity : Activity() {
         }
         val defaultInitCat = if (existing?.actionType == "inc") "수입" else "고정 지출"
         val initCatName = NotificationParser.normalizeCategory(existing?.category?.ifBlank { defaultInitCat } ?: defaultInitCat)
-        val initCatIdx = NotificationParser.CATEGORIES.indexOf(initCatName).let {
-            if (it >= 0) it else NotificationParser.CATEGORIES.indexOf(defaultInitCat).coerceAtLeast(0)
+        val initCatIdx = orderedCats.indexOf(initCatName).let {
+            if (it >= 0) it else orderedCats.indexOf(defaultInitCat).coerceAtLeast(0)
         }
-        val catSpinner = makeThemedSpinner(isDark, NotificationParser.CATEGORIES, initCatIdx).apply {
+        val catSpinner = makeThemedSpinner(isDark, orderedCats, initCatIdx).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.05f)
         }
         typeRow.addView(typeSpinner)
@@ -3888,7 +4250,7 @@ class MainActivity : Activity() {
                 refreshActionTypeUI(position)
                 if (typeUserInteracted) {
                     val autoCat = if (position == 1) "수입" else "고정 지출"
-                    val idx = NotificationParser.CATEGORIES.indexOf(autoCat)
+                    val idx = orderedCats.indexOf(autoCat)
                     if (idx >= 0) catSpinner.setSelection(idx)
                 }
                 typeUserInteracted = true
@@ -4017,6 +4379,7 @@ class MainActivity : Activity() {
         val textSecondary = if (isDark) Color.parseColor("#98989D") else Color.parseColor("#6B7280")
         val amberColor = Color.parseColor("#F59E0B")
         val greenColor = Color.parseColor("#34D399")
+        val accentColor = Color.parseColor("#B93844")
 
         val groupCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -4250,6 +4613,76 @@ class MainActivity : Activity() {
         groupCard.addView(rowEmail)
         groupCard.addView(makeDivider(isDark))
 
+        groupCard.addView(TextView(this).apply {
+            text = "↕  목록 순서 한꺼번에 관리"
+            setTextColor(textPrimary)
+            textSize = sp(15f)
+            setTypeface(null, Typeface.BOLD)
+        })
+        groupCard.addView(TextView(this).apply {
+            text = "템플릿·단어분류·자동이체는 위쪽 항목이 먼저 적용됩니다."
+            setTextColor(textSecondary)
+            textSize = sp(12f)
+            setPadding(0, dp(3), 0, dp(8))
+        })
+
+        val orderRow1 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) }
+        }
+        orderRow1.addView(makePillButton(isDark, "🧩 템플릿") {
+            showReorderDialog("templates")
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(5)
+            }
+        })
+        orderRow1.addView(makePillButton(isDark, "🏷️ 단어분류") {
+            showReorderDialog("rules")
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(5)
+            }
+        })
+        orderRow1.addView(makePillButton(isDark, "🔁 자동이체") {
+            showReorderDialog("fixed")
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        groupCard.addView(orderRow1)
+
+        val orderRow2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        orderRow2.addView(makePillButton(isDark, "🏦 통장") {
+            showReorderDialog("accounts")
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(5)
+            }
+        })
+        orderRow2.addView(makePillButton(isDark, "💳 카드") {
+            showReorderDialog("cards")
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(5)
+            }
+        })
+        orderRow2.addView(makePillButton(isDark, "📂 카테고리") {
+            showReorderDialog("categories")
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        groupCard.addView(orderRow2)
+        groupCard.addView(makeDivider(isDark))
+
         val rulesHeaderRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -4267,7 +4700,7 @@ class MainActivity : Activity() {
             setTypeface(null, Typeface.BOLD)
         })
         rulesTitleCol.addView(TextView(this).apply {
-            text = "고른 동작(통과/무시)이 우선 적용됨 · 미일치 시 보류함 이동"
+            text = "위쪽 규칙부터 우선 적용됨 · ▲/▼로 순서 조절"
             setTextColor(textSecondary)
             textSize = sp(12f)
             setPadding(0, dp(3), 0, 0)
@@ -4284,7 +4717,7 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 setPadding(0, dp(10), 0, 0)
             }
-            for (rule in rules) {
+            rules.forEachIndexed { idx, rule ->
                 val badgeLabel = when (rule.action) {
                     "pass" -> "✓ 통과 우선"
                     "ignore", "delete" -> "🚫 무시 우선"
@@ -4301,7 +4734,7 @@ class MainActivity : Activity() {
                 val rCard = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     background = roundBg(bgPill, 12)
-                    setPadding(dp(12), dp(8), dp(12), dp(8))
+                    setPadding(dp(12), dp(8), dp(10), dp(8))
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT
@@ -4316,11 +4749,17 @@ class MainActivity : Activity() {
                     gravity = Gravity.CENTER_VERTICAL
                 }
                 topLine.addView(TextView(this).apply {
+                    text = "#${idx + 1} "
+                    setTextColor(accentColor)
+                    textSize = sp(11f)
+                    setTypeface(null, Typeface.BOLD)
+                })
+                topLine.addView(TextView(this).apply {
                     text = "[$badgeLabel]"
                     setTextColor(badgeColor)
                     textSize = sp(11f)
                     setTypeface(null, Typeface.BOLD)
-                    setPadding(0, 0, dp(8), 0)
+                    setPadding(0, 0, dp(6), 0)
                 })
                 topLine.addView(TextView(this).apply {
                     text = if (rule.keyword.isNotBlank()) "포함: \"${rule.keyword}\"" else "무시 전용 규칙"
@@ -4328,11 +4767,33 @@ class MainActivity : Activity() {
                     textSize = sp(13f)
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 })
+                if (rules.size > 1) {
+                    topLine.addView(makeSmallOrderBtn(isDark, "▲", idx > 0) {
+                        if (LedgerStorage.moveAutoRule(this@MainActivity, rule.id, -1)) {
+                            refreshUI()
+                        }
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { rightMargin = dp(3) }
+                    })
+                    topLine.addView(makeSmallOrderBtn(isDark, "▼", idx < rules.lastIndex) {
+                        if (LedgerStorage.moveAutoRule(this@MainActivity, rule.id, 1)) {
+                            refreshUI()
+                        }
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { rightMargin = dp(4) }
+                    })
+                }
                 topLine.addView(TextView(this).apply {
                     text = "삭제"
                     setTextColor(textSecondary)
                     textSize = sp(11f)
-                    setPadding(dp(8), dp(2), dp(2), dp(2))
+                    setPadding(dp(6), dp(2), dp(2), dp(2))
                     setOnClickListener {
                         LedgerStorage.removeAutoRule(this@MainActivity, rule.id)
                         refreshUI()
@@ -4632,6 +5093,8 @@ class MainActivity : Activity() {
         }
         groupCard.addView(makeDivider(isDark))
 
+        val templates = LedgerStorage.getParserTemplates(this)
+
         val tplHeaderRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -4649,28 +5112,46 @@ class MainActivity : Activity() {
             setTypeface(null, Typeface.BOLD)
         })
         tplTitleCol.addView(TextView(this).apply {
-            text = "통장·카드 분리 선택 · 납부 예정 지정 · 다중 제외 범위"
+            text = "위쪽 규칙부터 우선 적용 · 구체적인 규칙을 위로 올려주세요"
             setTextColor(textSecondary)
             textSize = sp(12f)
             setPadding(0, dp(3), 0, 0)
         })
         tplHeaderRow.addView(tplTitleCol)
-        tplHeaderRow.addView(makePillButton(isDark, "+ 규칙 추가") {
-            captureScrollPositions()
-            YangsikDialog.show(this, null) { refreshUI() }
-        })
-        tplHeaderRow.addView(makePillButton(isDark, "가져오기") {
+        groupCard.addView(tplHeaderRow)
+
+        val tplActionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        if (templates.size > 1) {
+            tplActionRow.addView(makePillButton(isDark, "↕ 순서 변경") {
+                showReorderDialog("templates")
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = dp(6) }
+            })
+        }
+        tplActionRow.addView(makePillButton(isDark, "가져오기") {
             showImportTemplateDialog()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { leftMargin = dp(6) }
+            ).apply { rightMargin = dp(6) }
         })
+        tplActionRow.addView(makePillButton(isDark, "+ 규칙 추가", isActive = true) {
+            captureScrollPositions()
+            YangsikDialog.show(this, null) { refreshUI() }
+        })
+        groupCard.addView(tplActionRow)
 
-        groupCard.addView(tplHeaderRow)
-
-        val templates = LedgerStorage.getParserTemplates(this)
         val tplBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(10), 0, 0)
@@ -4683,7 +5164,7 @@ class MainActivity : Activity() {
                 setPadding(dp(4), dp(4), dp(4), dp(4))
             })
         } else {
-            for (tpl in templates) {
+            templates.forEachIndexed { idx, tpl ->
                 val typeBadge = when (tpl.actionType) {
                     "inc" -> "+ 수입"
                     "trn" -> "⇄ 이체"
@@ -4700,7 +5181,7 @@ class MainActivity : Activity() {
                 val tCard = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     background = roundBg(bgPill, 12)
-                    setPadding(dp(12), dp(9), dp(12), dp(9))
+                    setPadding(dp(12), dp(9), dp(10), dp(9))
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT
@@ -4716,11 +5197,19 @@ class MainActivity : Activity() {
                     gravity = Gravity.CENTER_VERTICAL
                 }
                 topLine.addView(TextView(this).apply {
+                    text = "#${idx + 1} "
+                    setTextColor(accentColor)
+                    textSize = sp(12f)
+                    setTypeface(null, Typeface.BOLD)
+                })
+                topLine.addView(TextView(this).apply {
                     text = tpl.name
                     setTextColor(textPrimary)
                     textSize = sp(13.5f)
                     setTypeface(null, Typeface.BOLD)
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        rightMargin = dp(6)
+                    }
                 })
                 if (tpl.isPendingPayment) {
                     topLine.addView(TextView(this).apply {
@@ -4735,7 +5224,25 @@ class MainActivity : Activity() {
                     setTextColor(typeBadgeColor)
                     textSize = sp(11f)
                     setTypeface(null, Typeface.BOLD)
+                    setPadding(0, 0, dp(4), 0)
                 })
+                if (templates.size > 1) {
+                    topLine.addView(makeSmallOrderBtn(isDark, "▲", idx > 0) {
+                        if (LedgerStorage.moveParserTemplate(this@MainActivity, tpl.id, -1)) {
+                            refreshUI()
+                        }
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { rightMargin = dp(3) }
+                    })
+                    topLine.addView(makeSmallOrderBtn(isDark, "▼", idx < templates.lastIndex) {
+                        if (LedgerStorage.moveParserTemplate(this@MainActivity, tpl.id, 1)) {
+                            refreshUI()
+                        }
+                    })
+                }
                 tCard.addView(topLine)
 
                 tCard.addView(TextView(this).apply {
@@ -4992,6 +5499,7 @@ class MainActivity : Activity() {
         captureScrollPositions()
         val isDark = LedgerStorage.isDarkMode(this)
         val labelColor = if (isDark) Color.parseColor("#E5E7EB") else Color.parseColor("#374151")
+        val orderedCats = LedgerStorage.getCategories(this)
 
         val scroll = ScrollView(this)
         val box = LinearLayout(this).apply {
@@ -5062,8 +5570,8 @@ class MainActivity : Activity() {
             setPadding(0, dp(12), 0, dp(4))
         }
         val initRuleCat = NotificationParser.normalizeCategory(existing?.category ?: "기타")
-        val catIdx = NotificationParser.CATEGORIES.indexOf(initRuleCat).coerceAtLeast(0)
-        val catSpinner = makeThemedSpinner(isDark, NotificationParser.CATEGORIES, catIdx)
+        val catIdx = orderedCats.indexOf(initRuleCat).coerceAtLeast(0)
+        val catSpinner = makeThemedSpinner(isDark, orderedCats, catIdx)
         box.addView(catLabel)
         box.addView(catSpinner)
 
@@ -5439,6 +5947,7 @@ class MainActivity : Activity() {
         val labelColor = if (isDark) Color.parseColor("#E5E7EB") else Color.parseColor("#374151")
         val accounts = LedgerStorage.getAccounts(this)
         val cards = LedgerStorage.getCards(this)
+        val orderedCats = LedgerStorage.getCategories(this)
 
         var selectedTimestamp = System.currentTimeMillis()
         var selectedDateStr = SimpleDateFormat("MM/dd HH:mm", Locale.KOREA).format(Date(selectedTimestamp))
@@ -5491,7 +6000,7 @@ class MainActivity : Activity() {
                 rightMargin = dp(6)
             }
         }
-        val catSpinner = makeThemedSpinner(isDark, NotificationParser.CATEGORIES, 0).apply {
+        val catSpinner = makeThemedSpinner(isDark, orderedCats, 0).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f)
         }
         row1.addView(typeSpinner)
@@ -5951,7 +6460,9 @@ class MainActivity : Activity() {
         val secColor = if (isDark) Color.parseColor("#98989D") else Color.parseColor("#6B7280")
         val cardBg = if (isDark) Color.parseColor("#252528") else Color.parseColor("#F3F4F6")
         val tplAccentColor = Color.parseColor("#2DD4BF")
+        val amberColor = Color.parseColor("#F59E0B")
         val nf = NumberFormat.getNumberInstance(Locale.KOREA)
+        val orderedCats = LedgerStorage.getCategories(this)
 
         val recordId = recordObj.optString("id", "")
         val oldType = recordObj.optString("type", "exp")
@@ -5968,7 +6479,13 @@ class MainActivity : Activity() {
         var editedTimestamp = getRecordTimestamp(recordObj).let { if (it > 0L) it else System.currentTimeMillis() }
         pendingImagePath = recordObj.optString("imagePath", "")
 
-        val tplInfo = resolveRecordTemplateInfo(recordObj, LedgerStorage.getParserTemplates(this))
+        val allTemplates = LedgerStorage.getParserTemplates(this)
+        val tplInfo = resolveRecordTemplateInfo(recordObj, allTemplates)
+        val overlappingTpls = if (oldRaw.isNotBlank()) {
+            NotificationParser.findAllMatchingTemplates(allTemplates, oldRaw)
+        } else {
+            emptyList()
+        }
         val subItems = parseSubItems(recordObj).toMutableList()
         var editDialogRef: AlertDialog? = null
 
@@ -5979,14 +6496,18 @@ class MainActivity : Activity() {
         }
 
         val tplBanner = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.VERTICAL
             background = roundBg(cardBg, 12)
             setPadding(dp(12), dp(9), dp(10), dp(9))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(10) }
+        }
+
+        val tplTopRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
         val tplTextCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -6016,16 +6537,48 @@ class MainActivity : Activity() {
             )
             setPadding(0, dp(2), 0, 0)
         })
-        tplBanner.addView(tplTextCol)
+        tplTopRow.addView(tplTextCol)
 
         if (tplInfo?.activeTemplate != null) {
             val targetTpl = tplInfo.activeTemplate
-            tplBanner.addView(makePillButton(isDark, "템플릿 수정", isActive = true) {
+            tplTopRow.addView(makePillButton(isDark, "템플릿 수정", isActive = true) {
                 dialogImageView = null
                 editDialogRef?.dismiss()
                 YangsikDialog.show(this@MainActivity, targetTpl) { refreshUI() }
             })
         }
+        tplBanner.addView(tplTopRow)
+
+        if (overlappingTpls.size > 1) {
+            val overlapRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(6) }
+            }
+            val namesChain = overlappingTpls.mapIndexed { idx, t -> "${idx + 1}.${t.name}" }.joinToString(" > ")
+            overlapRow.addView(TextView(this).apply {
+                text = "⚠ 조건 겹침 (${overlappingTpls.size}개): $namesChain"
+                textSize = sp(10.5f)
+                setTextColor(amberColor)
+                setTypeface(null, Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    rightMargin = dp(6)
+                }
+            })
+            overlapRow.addView(makePillButton(isDark, "↕ 순서변경") {
+                dialogImageView = null
+                editDialogRef?.dismiss()
+                showReorderDialog("templates")
+            }.apply {
+                textSize = sp(10.5f)
+                setPadding(dp(8), dp(4), dp(8), dp(4))
+            })
+            tplBanner.addView(overlapRow)
+        }
+
         container.addView(tplBanner)
 
         val dateRow = LinearLayout(this).apply {
@@ -6109,8 +6662,8 @@ class MainActivity : Activity() {
                 rightMargin = dp(6)
             }
         }
-        val catIdx = NotificationParser.CATEGORIES.indexOf(oldCat).coerceAtLeast(0)
-        val catSpinner = makeThemedSpinner(isDark, NotificationParser.CATEGORIES, catIdx).apply {
+        val catIdx = orderedCats.indexOf(oldCat).coerceAtLeast(0)
+        val catSpinner = makeThemedSpinner(isDark, orderedCats, catIdx).apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.3f)
         }
         spinnerRow.addView(typeSpinner)
@@ -6273,8 +6826,8 @@ class MainActivity : Activity() {
                     gravity = Gravity.CENTER_VERTICAL
                 }
                 val normDraftCat = NotificationParser.normalizeCategory(draft.category)
-                val sCatIdx = NotificationParser.CATEGORIES.indexOf(normDraftCat).coerceAtLeast(0)
-                val sCatSp = makeThemedSpinner(isDark, NotificationParser.CATEGORIES, sCatIdx).apply {
+                val sCatIdx = orderedCats.indexOf(normDraftCat).coerceAtLeast(0)
+                val sCatSp = makeThemedSpinner(isDark, orderedCats, sCatIdx).apply {
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                         rightMargin = dp(6)
                     }
