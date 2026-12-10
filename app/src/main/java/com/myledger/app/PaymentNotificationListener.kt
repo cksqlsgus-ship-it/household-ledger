@@ -1,10 +1,19 @@
 package com.myledger.app
 
+import android.Manifest
 import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import java.text.NumberFormat
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 class PaymentNotificationListener : NotificationListenerService() {
 
@@ -13,8 +22,136 @@ class PaymentNotificationListener : NotificationListenerService() {
         private const val KEY_ALLOWED_PACKAGES = "allowed_packages_csv"
         private const val KEY_DETECTED_PACKAGES = "detected_packages_csv"
 
+        private const val PREF_RECORD_NOTIFY = "ledger_record_notify_prefs"
+        private const val KEY_RECORD_NOTIFY_ENABLED = "record_notify_enabled"
+        private const val NOTIFY_CHANNEL_ID = "ledger_recorded_channel"
+        private val notifyIdSeed = AtomicInteger(3000)
+
         @Volatile
         private var instance: PaymentNotificationListener? = null
+
+        fun isRecordNotifyEnabled(context: Context): Boolean {
+            val prefs = context.getSharedPreferences(PREF_RECORD_NOTIFY, Context.MODE_PRIVATE)
+            return prefs.getBoolean(KEY_RECORD_NOTIFY_ENABLED, true)
+        }
+
+        fun setRecordNotifyEnabled(context: Context, enabled: Boolean) {
+            val prefs = context.getSharedPreferences(PREF_RECORD_NOTIFY, Context.MODE_PRIVATE)
+            prefs.edit().putBoolean(KEY_RECORD_NOTIFY_ENABLED, enabled).apply()
+        }
+
+        fun hasPostNotificationPermission(context: Context): Boolean {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+        }
+
+        private fun ensureNotificationChannel(context: Context, nm: NotificationManager) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val existing = nm.getNotificationChannel(NOTIFY_CHANNEL_ID)
+                if (existing == null) {
+                    val channel = NotificationChannel(
+                        NOTIFY_CHANNEL_ID,
+                        "가계부 자동 기록 알림",
+                        NotificationManager.IMPORTANCE_DEFAULT
+                    ).apply {
+                        description = "결제·입출금 알림이 가계부에 기록되었을 때 상단 알림으로 알려줍니다."
+                    }
+                    nm.createNotificationChannel(channel)
+                }
+            }
+        }
+
+        fun sendRecordSavedNotification(
+            context: Context,
+            type: String,
+            category: String,
+            title: String,
+            merchant: String,
+            amount: Long,
+            fromAccount: String = "",
+            paymentMethod: String = "",
+            isPending: Boolean = false,
+            matchedTemplateName: String = ""
+        ): Boolean {
+            if (!isRecordNotifyEnabled(context)) return false
+            if (!hasPostNotificationPermission(context)) return false
+
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return false
+            ensureNotificationChannel(context, nm)
+
+            val nf = NumberFormat.getNumberInstance(Locale.KOREA)
+            val sign = when (type) {
+                "inc" -> "+"
+                "trn" -> "⇄ "
+                else -> "-"
+            }
+            val pendingTag = if (isPending && type != "inc") "⏳납부예정 · " else ""
+            val displayName = title.trim().ifEmpty { merchant.trim().ifEmpty { "새 내역" } }
+            val notifTitle = "[$pendingTag$category] $displayName"
+
+            val line1 = buildString {
+                append("$sign${nf.format(amount)}원 기록됨")
+                if (matchedTemplateName.isNotBlank()) {
+                    append(" · 🧩 $matchedTemplateName")
+                }
+            }
+            val sourcePart = listOf(
+                paymentMethod.trim().takeIf { it.isNotEmpty() }?.let { "💳$it" },
+                fromAccount.trim().takeIf { it.isNotEmpty() }
+            ).filterNotNull().distinct().joinToString(" · ")
+
+            val bodyText = if (sourcePart.isNotEmpty()) "$line1\n$sourcePart" else line1
+
+            val notifId = notifyIdSeed.incrementAndGet()
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+            val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val contentIntent = PendingIntent.getActivity(context, notifId, openIntent, piFlags)
+
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(context, NOTIFY_CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(context)
+            }
+
+            val notification = builder
+                .setSmallIcon(android.R.drawable.ic_menu_agenda)
+                .setContentTitle(notifTitle)
+                .setContentText(line1)
+                .setStyle(Notification.BigTextStyle().bigText(bodyText))
+                .setAutoCancel(true)
+                .setContentIntent(contentIntent)
+                .build()
+
+            return try {
+                nm.notify(notifId, notification)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        fun sendTestNotification(context: Context): Boolean {
+            return sendRecordSavedNotification(
+                context = context,
+                type = "exp",
+                category = "테스트",
+                title = "가계부 상단 알림 테스트",
+                merchant = "가계부",
+                amount = 10000L,
+                matchedTemplateName = "예시 템플릿"
+            )
+        }
 
         fun scanActiveNotifications(context: Context): String {
             val service = instance
@@ -46,7 +183,8 @@ class PaymentNotificationListener : NotificationListenerService() {
                 val res = service.processStatusBarNotification(
                     sbn = sbn,
                     allowedPackages = allowedPackages,
-                    ignoreTimeWindowMs = 60_000L
+                    ignoreTimeWindowMs = 60_000L,
+                    postRecordAlert = false
                 )
                 when (res) {
                     ProcessResult.SAVED -> {
@@ -151,7 +289,8 @@ class PaymentNotificationListener : NotificationListenerService() {
     private fun processStatusBarNotification(
         sbn: StatusBarNotification,
         allowedPackages: Set<String>,
-        ignoreTimeWindowMs: Long
+        ignoreTimeWindowMs: Long,
+        postRecordAlert: Boolean
     ): ProcessResult {
         val pkg = sbn.packageName ?: return ProcessResult.SKIPPED
         if (pkg == packageName) return ProcessResult.SKIPPED
@@ -235,8 +374,29 @@ class PaymentNotificationListener : NotificationListenerService() {
             itemsJson = parsed.itemsJson,
             imagePath = "",
             auto = true,
-            customTimestamp = effectiveTs
+            customTimestamp = effectiveTs,
+            title = parsed.title,
+            paymentMethod = parsed.paymentMethod,
+            isPending = parsed.isPending,
+            matchedTemplateId = parsed.matchedTemplateId,
+            matchedTemplateName = parsed.matchedTemplateName
         )
+
+        if (postRecordAlert) {
+            sendRecordSavedNotification(
+                context = this,
+                type = parsed.type,
+                category = parsed.category,
+                title = parsed.title,
+                merchant = parsed.merchant,
+                amount = parsed.amount,
+                fromAccount = parsed.fromAccount,
+                paymentMethod = parsed.paymentMethod,
+                isPending = parsed.isPending,
+                matchedTemplateName = parsed.matchedTemplateName
+            )
+        }
+
         return ProcessResult.SAVED
     }
 
@@ -250,7 +410,8 @@ class PaymentNotificationListener : NotificationListenerService() {
         val res = processStatusBarNotification(
             sbn = sbn,
             allowedPackages = allowedPackages,
-            ignoreTimeWindowMs = 60_000L
+            ignoreTimeWindowMs = 60_000L,
+            postRecordAlert = true
         )
         if (res != ProcessResult.SKIPPED) {
             sendBroadcast(
