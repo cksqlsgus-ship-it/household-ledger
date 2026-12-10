@@ -1,5 +1,6 @@
 package com.myledger.app
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.DatePickerDialog
@@ -48,6 +49,7 @@ class MainActivity : Activity() {
     companion object {
         private const val REQ_PICK_IMAGE = 1001
         private const val REQ_IMPORT_TEMPLATE_JSON = 9101
+        private const val REQ_POST_NOTIFICATIONS = 9201
         private const val PREF_ALLOWED_APPS = "ledger_allowed_apps_prefs"
         private const val KEY_ALLOWED_PACKAGES = "allowed_packages_csv"
         private const val KEY_DETECTED_PACKAGES = "detected_packages_csv"
@@ -85,6 +87,13 @@ class MainActivity : Activity() {
         val badgeText: String,
         val badgeColor: Int,
         val scheduleLabel: String
+    )
+
+    private data class ResolvedTemplateInfo(
+        val id: String,
+        val displayName: String,
+        val activeTemplate: ParserTemplate?,
+        val isDeleted: Boolean
     )
 
     private lateinit var rootLayout: LinearLayout
@@ -142,6 +151,13 @@ class MainActivity : Activity() {
         LedgerStorage.ensureDefaultRules(this)
         LedgerStorage.ensureDefaultEmailPeriod(this)
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            PaymentNotificationListener.isRecordNotifyEnabled(this) &&
+            !PaymentNotificationListener.hasPostNotificationPermission(this)
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_POST_NOTIFICATIONS)
+        }
+
         rootLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
@@ -171,6 +187,23 @@ class MainActivity : Activity() {
         rootLayout.addView(bottomNavBar)
 
         setContentView(rootLayout)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_POST_NOTIFICATIONS) {
+            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                Toast.makeText(this, "상단 알림 권한이 허용되었습니다.", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "상단 알림을 받으려면 휴대폰 앱 설정에서 알림 권한을 허용해 주세요.", Toast.LENGTH_LONG).show()
+            }
+            refreshUI()
+        }
     }
 
     override fun onResume() {
@@ -214,6 +247,42 @@ class MainActivity : Activity() {
         } else {
             super.onBackPressed()
         }
+    }
+
+    private fun resolveRecordTemplateInfo(
+        recordObj: JSONObject,
+        templates: List<ParserTemplate>
+    ): ResolvedTemplateInfo? {
+        val savedId = recordObj.optString("matchedTemplateId", "").trim()
+        val savedName = recordObj.optString("matchedTemplateName", "").trim()
+
+        if (savedId.isNotEmpty()) {
+            val found = templates.firstOrNull { it.id == savedId }
+            if (found != null) {
+                return ResolvedTemplateInfo(found.id, found.name, found, isDeleted = false)
+            }
+            if (savedName.isNotEmpty()) {
+                return ResolvedTemplateInfo(savedId, "$savedName (삭제됨)", null, isDeleted = true)
+            }
+        }
+
+        if (savedName.isNotEmpty()) {
+            val foundByName = templates.firstOrNull { it.name == savedName }
+            if (foundByName != null) {
+                return ResolvedTemplateInfo(foundByName.id, foundByName.name, foundByName, isDeleted = false)
+            }
+            return ResolvedTemplateInfo("", "$savedName (삭제됨)", null, isDeleted = true)
+        }
+
+        val rawText = recordObj.optString("raw", "").trim()
+        if (rawText.isNotEmpty()) {
+            val inferred = NotificationParser.findMatchingTemplate(templates, rawText)
+            if (inferred != null) {
+                return ResolvedTemplateInfo(inferred.id, inferred.name, inferred, isDeleted = false)
+            }
+        }
+
+        return null
     }
 
     private fun getAllowedPackages(): List<String> {
@@ -790,6 +859,8 @@ class MainActivity : Activity() {
             val currentTs = getRecordTimestamp(obj)
             val currentPending = obj.optBoolean("isPending", false)
             val isAlreadySettled = obj.optBoolean("cardSettled", false)
+            val currentTplId = obj.optString("matchedTemplateId", "")
+            val currentTplName = obj.optString("matchedTemplateName", "")
 
             val newTitle = parsed.title.ifBlank { currentTitle }
             val newMerchant = parsed.merchant.ifBlank { currentMerchant }
@@ -812,6 +883,8 @@ class MainActivity : Activity() {
             }
             val newRaw = parsed.cleanRawText.ifBlank { rawText }
             val newPending = if (isAlreadySettled) false else parsed.isPending
+            val newTplId = parsed.matchedTemplateId
+            val newTplName = parsed.matchedTemplateName
 
             val changed = (parsed.type != currentType) ||
                 (newTitle != currentTitle) ||
@@ -826,7 +899,9 @@ class MainActivity : Activity() {
                 (newItemsJson != currentItemsJson) ||
                 (newDate != currentDate) ||
                 (newRaw != rawText) ||
-                (newPending != currentPending)
+                (newPending != currentPending) ||
+                (newTplId != currentTplId) ||
+                (newTplName != currentTplName)
 
             if (changed) {
                 LedgerStorage.updateRecord(
@@ -847,7 +922,9 @@ class MainActivity : Activity() {
                     itemsJson = newItemsJson,
                     title = newTitle,
                     paymentMethod = newPayMethod,
-                    isPending = newPending
+                    isPending = newPending,
+                    matchedTemplateId = newTplId,
+                    matchedTemplateName = newTplName
                 )
                 updatedCount += 1
             }
@@ -891,7 +968,9 @@ class MainActivity : Activity() {
                         customTimestamp = effectiveTs,
                         title = parsed.title,
                         paymentMethod = parsed.paymentMethod,
-                        isPending = parsed.isPending
+                        isPending = parsed.isPending,
+                        matchedTemplateId = parsed.matchedTemplateId,
+                        matchedTemplateName = parsed.matchedTemplateName
                     )
                     LedgerStorage.removeIgnoredAlert(this, ign.id)
                     restoredCount += 1
@@ -1726,6 +1805,7 @@ class MainActivity : Activity() {
         container.addView(periodCard)
 
         val allRecords = LedgerStorage.getRecords(this)
+        val templates = LedgerStorage.getParserTemplates(this)
         val nf = NumberFormat.getNumberInstance(Locale.KOREA)
         val queryLower = currentQuery.lowercase(Locale.KOREA)
 
@@ -1756,7 +1836,8 @@ class MainActivity : Activity() {
 
             if (queryLower.isNotEmpty()) {
                 val pendingKw = if (isPending) "납부예정 예정" else ""
-                val searchable = "$recTitle $merchant $fromAcc $payMethod $toAcc $item $category $raw $date $itemsJson $pendingKw".lowercase(Locale.KOREA)
+                val tplNameKw = resolveRecordTemplateInfo(obj, templates)?.displayName.orEmpty()
+                val searchable = "$recTitle $merchant $fromAcc $payMethod $toAcc $item $category $raw $date $itemsJson $pendingKw $tplNameKw".lowercase(Locale.KOREA)
                 if (!searchable.contains(queryLower)) continue
             }
 
@@ -1874,7 +1955,7 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER_VERTICAL
             }
             val searchInput = EditText(this).apply {
-                hint = "결제처, 통장명, 카드명, 세부 품목 검색..."
+                hint = "결제처, 통장명, 카드명, 템플릿명, 세부 품목 검색..."
                 setText(currentQuery)
                 textSize = sp(13f)
                 isSingleLine = true
@@ -1961,7 +2042,7 @@ class MainActivity : Activity() {
         }
 
         container.addView(TextView(this).apply {
-            text = "결제 요약 ${filteredList.size}건 · 눌러서 세부 품목 보기/정리"
+            text = "결제 요약 ${filteredList.size}건 · 눌러서 세부 품목·템플릿 보기"
             setTextColor(textSecondary)
             textSize = sp(12f)
             setTypeface(null, Typeface.BOLD)
@@ -3935,6 +4016,7 @@ class MainActivity : Activity() {
         val textPrimary = if (isDark) Color.parseColor("#F5F5F7") else Color.parseColor("#111827")
         val textSecondary = if (isDark) Color.parseColor("#98989D") else Color.parseColor("#6B7280")
         val amberColor = Color.parseColor("#F59E0B")
+        val greenColor = Color.parseColor("#34D399")
 
         val groupCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -3999,6 +4081,101 @@ class MainActivity : Activity() {
         groupCard.addView(scanActiveRow)
         groupCard.addView(makeDivider(isDark))
 
+        val recordNotifyOn = PaymentNotificationListener.isRecordNotifyEnabled(this)
+        val hasPostPerm = PaymentNotificationListener.hasPostNotificationPermission(this)
+        val effectiveRecordNotifyOn = recordNotifyOn && hasPostPerm
+
+        val rowRecordPush = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val recordPushTextCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(10)
+            }
+        }
+        recordPushTextCol.addView(TextView(this).apply {
+            text = "📩  기록 시 상단 알림 보내기"
+            setTextColor(textPrimary)
+            textSize = sp(15f)
+            setTypeface(null, Typeface.BOLD)
+        })
+        recordPushTextCol.addView(TextView(this).apply {
+            text = when {
+                effectiveRecordNotifyOn -> "● 켜짐 · 알림이 장부에 기록될 때마다 상단에 표시"
+                recordNotifyOn && !hasPostPerm -> "알림 권한 필요 (스위치를 눌러 권한 허용)"
+                else -> "꺼짐 · 기록 시 상단 알림을 보내지 않음"
+            }
+            setTextColor(
+                when {
+                    effectiveRecordNotifyOn -> greenColor
+                    recordNotifyOn && !hasPostPerm -> amberColor
+                    else -> textSecondary
+                }
+            )
+            textSize = sp(12f)
+            setPadding(0, dp(3), 0, 0)
+        })
+        rowRecordPush.addView(recordPushTextCol)
+        rowRecordPush.addView(makeToggleSwitch(isDark, effectiveRecordNotifyOn) {
+            if (effectiveRecordNotifyOn) {
+                PaymentNotificationListener.setRecordNotifyEnabled(this, false)
+                refreshUI()
+                Toast.makeText(this, "기록 시 상단 알림을 껐습니다.", Toast.LENGTH_SHORT).show()
+            } else {
+                PaymentNotificationListener.setRecordNotifyEnabled(this, true)
+                if (!PaymentNotificationListener.hasPostNotificationPermission(this) &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                ) {
+                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_POST_NOTIFICATIONS)
+                } else {
+                    refreshUI()
+                    Toast.makeText(this, "기록 시 상단 알림을 켰습니다.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        })
+        groupCard.addView(rowRecordPush)
+
+        val testPushRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        testPushRow.addView(TextView(this).apply {
+            text = "가계부 상단 알림이 정상적으로 뜨는지 바로 확인합니다."
+            setTextColor(textSecondary)
+            textSize = sp(11.5f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(8)
+            }
+        })
+        testPushRow.addView(makePillButton(isDark, "알림 테스트", isActive = effectiveRecordNotifyOn) {
+            if (!PaymentNotificationListener.hasPostNotificationPermission(this) &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            ) {
+                PaymentNotificationListener.setRecordNotifyEnabled(this, true)
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_POST_NOTIFICATIONS)
+                Toast.makeText(this, "먼저 알림 권한을 허용해 주세요.", Toast.LENGTH_SHORT).show()
+                return@makePillButton
+            }
+            if (!PaymentNotificationListener.isRecordNotifyEnabled(this)) {
+                Toast.makeText(this, "먼저 위 스위치를 켜주세요.", Toast.LENGTH_SHORT).show()
+                return@makePillButton
+            }
+            val ok = PaymentNotificationListener.sendTestNotification(this)
+            Toast.makeText(
+                this,
+                if (ok) "테스트 상단 알림을 보냈습니다." else "알림을 보내지 못했습니다. 기기 알림 설정을 확인해 주세요.",
+                Toast.LENGTH_SHORT
+            ).show()
+        })
+        groupCard.addView(testPushRow)
+        groupCard.addView(makeDivider(isDark))
+
         val allowedApps = getAllowedPackages()
         val rowAllowedApps = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -4025,7 +4202,7 @@ class MainActivity : Activity() {
         }
         allowedTextCol.addView(TextView(this).apply {
             text = allowedSummary
-            setTextColor(if (allowedApps.isNotEmpty()) Color.parseColor("#34D399") else textSecondary)
+            setTextColor(if (allowedApps.isNotEmpty()) greenColor else textSecondary)
             textSize = sp(12f)
             setPadding(0, dp(3), 0, 0)
         })
@@ -4062,7 +4239,7 @@ class MainActivity : Activity() {
             } else {
                 "연결된 이메일 없음"
             }
-            setTextColor(if (savedEmail.isNotEmpty()) Color.parseColor("#34D399") else textSecondary)
+            setTextColor(if (savedEmail.isNotEmpty()) greenColor else textSecondary)
             textSize = sp(12f)
             setPadding(0, dp(3), 0, 0)
         })
@@ -4118,7 +4295,7 @@ class MainActivity : Activity() {
                     "pass" -> Color.parseColor("#6495ED")
                     "ignore", "delete" -> Color.parseColor("#E56B6F")
                     "transfer" -> Color.parseColor("#A78BFA")
-                    else -> Color.parseColor("#34D399")
+                    else -> greenColor
                 }
 
                 val rCard = LinearLayout(this).apply {
@@ -4517,7 +4694,7 @@ class MainActivity : Activity() {
                     "inc" -> Color.parseColor("#6495ED")
                     "trn" -> Color.parseColor("#A78BFA")
                     "delete" -> Color.parseColor("#E56B6F")
-                    else -> Color.parseColor("#34D399")
+                    else -> greenColor
                 }
 
                 val tCard = LinearLayout(this).apply {
@@ -4691,7 +4868,9 @@ class MainActivity : Activity() {
                 customTimestamp = effectiveTs,
                 title = parsed.title,
                 paymentMethod = parsed.paymentMethod,
-                isPending = parsed.isPending
+                isPending = parsed.isPending,
+                matchedTemplateId = parsed.matchedTemplateId,
+                matchedTemplateName = parsed.matchedTemplateName
             )
             LedgerStorage.removeUnmatchedAlert(this, alert.id)
             dialogRef?.dismiss()
@@ -4773,7 +4952,9 @@ class MainActivity : Activity() {
                 customTimestamp = effectiveTs,
                 title = parsed.title,
                 paymentMethod = parsed.paymentMethod,
-                isPending = parsed.isPending
+                isPending = parsed.isPending,
+                matchedTemplateId = parsed.matchedTemplateId,
+                matchedTemplateName = parsed.matchedTemplateName
             )
             LedgerStorage.removeIgnoredAlert(this, ign.id)
             dialogRef?.dismiss()
@@ -5085,6 +5266,8 @@ class MainActivity : Activity() {
     ) {
         val sortedRecords = records.sortedByDescending { getRecordTimestamp(it) }
         val amberColor = Color.parseColor("#F59E0B")
+        val tplAccentColor = Color.parseColor("#2DD4BF")
+        val templates = LedgerStorage.getParserTemplates(this)
 
         if (sortedRecords.isEmpty()) {
             targetContainer.addView(TextView(this).apply {
@@ -5106,6 +5289,7 @@ class MainActivity : Activity() {
             val imagePath = obj.optString("imagePath", "")
             val isAuto = obj.optBoolean("auto", false)
             val isPending = obj.optBoolean("isPending", false)
+            val tplInfo = resolveRecordTemplateInfo(obj, templates)
 
             val subItems = parseSubItems(obj)
             val categorySummary = formatCardCategorySummary(obj, subItems)
@@ -5188,6 +5372,16 @@ class MainActivity : Activity() {
                 setTextColor(textSecondary)
                 textSize = sp(11f)
             })
+
+            if (tplInfo != null) {
+                leftCol.addView(TextView(this).apply {
+                    text = "🧩 템플릿: ${tplInfo.displayName}"
+                    setTextColor(if (tplInfo.isDeleted) textSecondary else tplAccentColor)
+                    textSize = sp(if (compact) 10f else 11f)
+                    setTypeface(null, Typeface.BOLD)
+                    setPadding(0, dp(2), 0, 0)
+                })
+            }
 
             val balList = recordBalanceMap[recId].orEmpty()
             if (balList.isNotEmpty()) {
@@ -5754,7 +5948,9 @@ class MainActivity : Activity() {
         captureScrollPositions()
         val isDark = LedgerStorage.isDarkMode(this)
         val labelColor = if (isDark) Color.parseColor("#E5E7EB") else Color.parseColor("#374151")
+        val secColor = if (isDark) Color.parseColor("#98989D") else Color.parseColor("#6B7280")
         val cardBg = if (isDark) Color.parseColor("#252528") else Color.parseColor("#F3F4F6")
+        val tplAccentColor = Color.parseColor("#2DD4BF")
         val nf = NumberFormat.getNumberInstance(Locale.KOREA)
 
         val recordId = recordObj.optString("id", "")
@@ -5772,13 +5968,65 @@ class MainActivity : Activity() {
         var editedTimestamp = getRecordTimestamp(recordObj).let { if (it > 0L) it else System.currentTimeMillis() }
         pendingImagePath = recordObj.optString("imagePath", "")
 
+        val tplInfo = resolveRecordTemplateInfo(recordObj, LedgerStorage.getParserTemplates(this))
         val subItems = parseSubItems(recordObj).toMutableList()
+        var editDialogRef: AlertDialog? = null
 
         val scroll = ScrollView(this)
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(14), dp(18), dp(10))
         }
+
+        val tplBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundBg(cardBg, 12)
+            setPadding(dp(12), dp(9), dp(10), dp(9))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        val tplTextCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(8)
+            }
+        }
+        tplTextCol.addView(TextView(this).apply {
+            text = "🧩 적용된 양식 규칙 (템플릿)"
+            textSize = sp(11f)
+            setTextColor(secColor)
+            setTypeface(null, Typeface.BOLD)
+        })
+        tplTextCol.addView(TextView(this).apply {
+            text = when {
+                tplInfo != null -> tplInfo.displayName
+                recordObj.optBoolean("auto", false) -> "없음 (기본 자동 인식 / 고정 규칙)"
+                else -> "없음 (직접 입력)"
+            }
+            textSize = sp(13.5f)
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(
+                when {
+                    tplInfo != null && !tplInfo.isDeleted -> tplAccentColor
+                    else -> labelColor
+                }
+            )
+            setPadding(0, dp(2), 0, 0)
+        })
+        tplBanner.addView(tplTextCol)
+
+        if (tplInfo?.activeTemplate != null) {
+            val targetTpl = tplInfo.activeTemplate
+            tplBanner.addView(makePillButton(isDark, "템플릿 수정", isActive = true) {
+                dialogImageView = null
+                editDialogRef?.dismiss()
+                YangsikDialog.show(this@MainActivity, targetTpl) { refreshUI() }
+            })
+        }
+        container.addView(tplBanner)
 
         val dateRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -6085,7 +6333,7 @@ class MainActivity : Activity() {
 
         scroll.addView(container)
 
-        AlertDialog.Builder(this, getDialogTheme(isDark))
+        editDialogRef = AlertDialog.Builder(this, getDialogTheme(isDark))
             .setTitle("1회 결제 상세 및 세부 품목 정리")
             .setView(scroll)
             .setPositiveButton("저장") { _, _ ->
