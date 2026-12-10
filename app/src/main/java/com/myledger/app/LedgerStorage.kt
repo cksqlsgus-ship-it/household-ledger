@@ -147,6 +147,7 @@ object LedgerStorage {
     private const val KEY_ACCOUNTS = "accounts_json"
     private const val KEY_CARDS = "cards_json"
     private const val KEY_FIXED_EXPENSES = "fixed_expenses_json"
+    private const val KEY_CATEGORY_ORDER = "category_order_json"
     private const val KEY_EMAIL_PROVIDER = "email_provider"
     private const val KEY_EMAIL_ADDRESS = "email_address"
     private const val KEY_EMAIL_PASSWORD = "email_password"
@@ -155,6 +156,24 @@ object LedgerStorage {
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+
+    private fun <T> moveByDelta(list: MutableList<T>, idx: Int, delta: Int): Boolean {
+        if (idx !in list.indices) return false
+        val target = idx + delta
+        if (target !in list.indices || target == idx) return false
+        val item = list.removeAt(idx)
+        list.add(target, item)
+        return true
+    }
+
+    private fun <T> moveToEdge(list: MutableList<T>, idx: Int, toTop: Boolean): Boolean {
+        if (idx !in list.indices) return false
+        val target = if (toTop) 0 else list.lastIndex
+        if (target == idx) return false
+        val item = list.removeAt(idx)
+        list.add(target, item)
+        return true
+    }
 
     fun isDarkMode(context: Context): Boolean =
         prefs(context).getBoolean(KEY_DARK_MODE, true)
@@ -168,6 +187,63 @@ object LedgerStorage {
 
     fun setFontScale(context: Context, scale: Float) {
         prefs(context).edit().putFloat(KEY_FONT_SCALE, scale).apply()
+    }
+
+    fun getCategories(context: Context): List<String> {
+        val defaults = NotificationParser.DEFAULT_CATEGORIES
+        val raw = prefs(context).getString(KEY_CATEGORY_ORDER, null)
+        val ordered = mutableListOf<String>()
+        if (!raw.isNullOrBlank()) {
+            try {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val c = arr.optString(i, "").trim()
+                    if (c.isNotEmpty() && defaults.contains(c) && !ordered.contains(c)) {
+                        ordered.add(c)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        for (d in defaults) {
+            if (!ordered.contains(d)) ordered.add(d)
+        }
+        NotificationParser.CATEGORIES = ordered
+        return ordered
+    }
+
+    fun saveCategoryOrder(context: Context, ordered: List<String>) {
+        val defaults = NotificationParser.DEFAULT_CATEGORIES
+        val cleaned = mutableListOf<String>()
+        for (c in ordered) {
+            val clean = c.trim()
+            if (clean.isNotEmpty() && defaults.contains(clean) && !cleaned.contains(clean)) {
+                cleaned.add(clean)
+            }
+        }
+        for (d in defaults) {
+            if (!cleaned.contains(d)) cleaned.add(d)
+        }
+        val arr = JSONArray()
+        for (c in cleaned) arr.put(c)
+        prefs(context).edit().putString(KEY_CATEGORY_ORDER, arr.toString()).apply()
+        NotificationParser.CATEGORIES = cleaned
+    }
+
+    fun moveCategory(context: Context, category: String, delta: Int): Boolean {
+        val list = getCategories(context).toMutableList()
+        val idx = list.indexOf(category)
+        if (!moveByDelta(list, idx, delta)) return false
+        saveCategoryOrder(context, list)
+        return true
+    }
+
+    fun moveCategoryToEdge(context: Context, category: String, toTop: Boolean): Boolean {
+        val list = getCategories(context).toMutableList()
+        val idx = list.indexOf(category)
+        if (!moveToEdge(list, idx, toTop)) return false
+        saveCategoryOrder(context, list)
+        return true
     }
 
     fun ensureDefaultRules(context: Context) {
@@ -267,6 +343,22 @@ object LedgerStorage {
     fun removeAutoRule(context: Context, id: String) {
         val list = getAutoRules(context).filterNot { it.id == id }
         saveAutoRules(context, list)
+    }
+
+    fun moveAutoRule(context: Context, id: String, delta: Int): Boolean {
+        val list = getAutoRules(context).toMutableList()
+        val idx = list.indexOfFirst { it.id == id }
+        if (!moveByDelta(list, idx, delta)) return false
+        saveAutoRules(context, list)
+        return true
+    }
+
+    fun moveAutoRuleToEdge(context: Context, id: String, toTop: Boolean): Boolean {
+        val list = getAutoRules(context).toMutableList()
+        val idx = list.indexOfFirst { it.id == id }
+        if (!moveToEdge(list, idx, toTop)) return false
+        saveAutoRules(context, list)
+        return true
     }
 
     fun getParserTemplates(context: Context): List<ParserTemplate> {
@@ -432,6 +524,22 @@ object LedgerStorage {
     fun removeParserTemplate(context: Context, id: String) {
         val list = getParserTemplates(context).filterNot { it.id == id }
         saveParserTemplates(context, list)
+    }
+
+    fun moveParserTemplate(context: Context, id: String, delta: Int): Boolean {
+        val list = getParserTemplates(context).toMutableList()
+        val idx = list.indexOfFirst { it.id == id }
+        if (!moveByDelta(list, idx, delta)) return false
+        saveParserTemplates(context, list)
+        return true
+    }
+
+    fun moveParserTemplateToEdge(context: Context, id: String, toTop: Boolean): Boolean {
+        val list = getParserTemplates(context).toMutableList()
+        val idx = list.indexOfFirst { it.id == id }
+        if (!moveToEdge(list, idx, toTop)) return false
+        saveParserTemplates(context, list)
+        return true
     }
 
     fun getUnmatchedAlerts(context: Context): List<UnmatchedAlertItem> {
@@ -723,6 +831,22 @@ object LedgerStorage {
         saveAccounts(context, list)
     }
 
+    fun moveAccount(context: Context, id: String, delta: Int): Boolean {
+        val list = getAccounts(context).toMutableList()
+        val idx = list.indexOfFirst { it.id == id }
+        if (!moveByDelta(list, idx, delta)) return false
+        saveAccounts(context, list)
+        return true
+    }
+
+    fun moveAccountToEdge(context: Context, id: String, toTop: Boolean): Boolean {
+        val list = getAccounts(context).toMutableList()
+        val idx = list.indexOfFirst { it.id == id }
+        if (!moveToEdge(list, idx, toTop)) return false
+        saveAccounts(context, list)
+        return true
+    }
+
     fun getCards(context: Context): List<CardItem> {
         val raw = prefs(context).getString(KEY_CARDS, "[]") ?: "[]"
         return try {
@@ -820,6 +944,22 @@ object LedgerStorage {
     fun removeCard(context: Context, id: String) {
         val list = getCards(context).filterNot { it.id == id }
         saveCards(context, list)
+    }
+
+    fun moveCard(context: Context, id: String, delta: Int): Boolean {
+        val list = getCards(context).toMutableList()
+        val idx = list.indexOfFirst { it.id == id }
+        if (!moveByDelta(list, idx, delta)) return false
+        saveCards(context, list)
+        return true
+    }
+
+    fun moveCardToEdge(context: Context, id: String, toTop: Boolean): Boolean {
+        val list = getCards(context).toMutableList()
+        val idx = list.indexOfFirst { it.id == id }
+        if (!moveToEdge(list, idx, toTop)) return false
+        saveCards(context, list)
+        return true
     }
 
     fun matchesWildcardToken(haystack: String, rawToken: String): Boolean {
@@ -1079,6 +1219,35 @@ object LedgerStorage {
     fun removeFixedExpense(context: Context, id: String) {
         val list = getFixedExpenses(context).filterNot { it.id == id }
         saveFixedExpenses(context, list)
+    }
+
+    fun moveFixedExpense(context: Context, id: String, delta: Int): Boolean {
+        val list = getFixedExpenses(context).toMutableList()
+        val idx = list.indexOfFirst { it.id == id }
+        if (!moveByDelta(list, idx, delta)) return false
+        saveFixedExpenses(context, list)
+        return true
+    }
+
+    fun moveFixedExpenseToEdge(context: Context, id: String, toTop: Boolean): Boolean {
+        val list = getFixedExpenses(context).toMutableList()
+        val idx = list.indexOfFirst { it.id == id }
+        if (!moveToEdge(list, idx, toTop)) return false
+        saveFixedExpenses(context, list)
+        return true
+    }
+
+    fun swapFixedExpenses(context: Context, idA: String, idB: String): Boolean {
+        if (idA == idB) return false
+        val list = getFixedExpenses(context).toMutableList()
+        val idxA = list.indexOfFirst { it.id == idA }
+        val idxB = list.indexOfFirst { it.id == idB }
+        if (idxA !in list.indices || idxB !in list.indices) return false
+        val tmp = list[idxA]
+        list[idxA] = list[idxB]
+        list[idxB] = tmp
+        saveFixedExpenses(context, list)
+        return true
     }
 
     fun saveEmailConfig(context: Context, provider: String, address: String, password: String) {
