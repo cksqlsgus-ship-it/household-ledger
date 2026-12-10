@@ -60,7 +60,7 @@ data class TemplatePreviewResult(
 
 object NotificationParser {
 
-    val CATEGORIES = listOf(
+    val DEFAULT_CATEGORIES = listOf(
         "식비",
         "카페/간식",
         "쇼핑/생활",
@@ -71,6 +71,9 @@ object NotificationParser {
         "수입",
         "기타"
     )
+
+    @Volatile
+    var CATEGORIES: List<String> = DEFAULT_CATEGORIES
 
     val DEFAULT_EXTRACTION_ORDER = listOf(
         "ITEMS",
@@ -112,7 +115,7 @@ object NotificationParser {
     fun normalizeCategory(raw: String): String {
         val clean = raw.trim()
         if (clean.isEmpty()) return "기타"
-        if (CATEGORIES.contains(clean)) return clean
+        if (DEFAULT_CATEGORIES.contains(clean)) return clean
         val lower = clean.lowercase(Locale.KOREA)
         return when {
             lower.contains("고정") || lower.contains("자동이체") || lower.contains("이체") || lower.contains("월세") || lower.contains("관리비") -> "고정 지출"
@@ -151,6 +154,14 @@ object NotificationParser {
             }
         }
         return null
+    }
+
+    fun findAllMatchingTemplates(templates: List<ParserTemplate>, text: String): List<ParserTemplate> {
+        val lower = text.lowercase(Locale.KOREA)
+        if (lower.isBlank()) return emptyList()
+        return templates.filter { tpl ->
+            tpl.includeWords.isNotBlank() && matchesKeywordExpression(lower, tpl.includeWords)
+        }
     }
 
     fun findMatchingFixedExpense(fixedList: List<FixedExpenseItem>, text: String): FixedExpenseItem? {
@@ -196,7 +207,7 @@ object NotificationParser {
             }
         }
 
-        // 2. 양식 규칙(템플릿)에 직접 일치하는지 먼저 확인
+        // 2. 양식 규칙(템플릿)에 직접 일치하는지 먼저 확인 (목록 위쪽 순서대로 우선 적용)
         val templates = LedgerStorage.getParserTemplates(context)
         val matchedTpl = findMatchingTemplate(templates, text)
         if (matchedTpl != null) {
@@ -207,13 +218,13 @@ object NotificationParser {
             }
         }
 
-        // 3. 자동이체·고정 규칙에 직접 일치하면 통과
+        // 3. 자동이체·고정 규칙에 직접 일치하면 통과 (목록 위쪽 순서대로 우선 적용)
         val activeFixed = fixedList.filter { FixedRuleMetaStore.getMeta(context, it.id).enabled }
         if (findMatchingFixedExpense(activeFixed, text) != null) {
             return FilterDecision.PASS
         }
 
-        // 4. 단어 통과·무시·자동분류 규칙 평가
+        // 4. 단어 통과·무시·자동분류 규칙 평가 (목록 위쪽 순서대로 우선 적용)
         val rules = LedgerStorage.getAutoRules(context)
         for (rule in rules) {
             val hasInclude = rule.keyword.isNotBlank()
@@ -235,6 +246,7 @@ object NotificationParser {
     }
 
     fun parse(context: Context, title: String, body: String): ParsedNotification {
+        LedgerStorage.getCategories(context)
         val rawCombined = listOf(title.trim(), body.trim())
             .filter { it.isNotEmpty() }
             .joinToString("\n")
