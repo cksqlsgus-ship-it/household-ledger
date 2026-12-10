@@ -611,7 +611,9 @@ object LedgerStorage {
                             auto = true,
                             customTimestamp = effectiveTs,
                             paymentMethod = parsed.paymentMethod,
-                            isPending = parsed.isPending
+                            isPending = parsed.isPending,
+                            matchedTemplateId = parsed.matchedTemplateId,
+                            matchedTemplateName = parsed.matchedTemplateName
                         )
                         promoted += 1
                     } else {
@@ -1172,15 +1174,29 @@ object LedgerStorage {
         title: String = "",
         paymentMethod: String = "",
         isPending: Boolean = false,
-        cardSettled: Boolean = false
+        cardSettled: Boolean = false,
+        matchedTemplateId: String = "",
+        matchedTemplateName: String = ""
     ) {
         var resolvedPayMethod = paymentMethod.trim()
         var resolvedPending = isPending
-        if (auto && resolvedPayMethod.isEmpty() && !resolvedPending && raw.isNotBlank()) {
+        var resolvedTplId = matchedTemplateId.trim()
+        var resolvedTplName = matchedTemplateName.trim()
+
+        if (auto && raw.isNotBlank()) {
             val cached = NotificationParser.peekParsedMeta(raw)
             if (cached != null) {
-                resolvedPayMethod = cached.first
-                resolvedPending = cached.second
+                if (resolvedPayMethod.isEmpty()) resolvedPayMethod = cached.paymentMethod
+                if (!resolvedPending) resolvedPending = cached.isPending
+                if (resolvedTplId.isEmpty()) resolvedTplId = cached.matchedTemplateId
+                if (resolvedTplName.isEmpty()) resolvedTplName = cached.matchedTemplateName
+            }
+            if (resolvedTplName.isEmpty()) {
+                val matchedTpl = NotificationParser.findMatchingTemplate(getParserTemplates(context), raw)
+                if (matchedTpl != null) {
+                    resolvedTplId = matchedTpl.id
+                    resolvedTplName = matchedTpl.name
+                }
             }
         }
 
@@ -1240,6 +1256,8 @@ object LedgerStorage {
             put("auto", auto)
             put("isPending", resolvedPending)
             put("cardSettled", cardSettled)
+            put("matchedTemplateId", resolvedTplId)
+            put("matchedTemplateName", resolvedTplName)
         }
 
         val updated = JSONArray()
@@ -1290,6 +1308,8 @@ object LedgerStorage {
             put("auto", false)
             put("isPending", isPending)
             put("cardSettled", cardSettled)
+            put("matchedTemplateId", "")
+            put("matchedTemplateName", "")
         }
         val updated = JSONArray()
         updated.put(newObj)
@@ -1318,7 +1338,9 @@ object LedgerStorage {
         title: String? = null,
         paymentMethod: String? = null,
         isPending: Boolean? = null,
-        cardSettled: Boolean? = null
+        cardSettled: Boolean? = null,
+        matchedTemplateId: String? = null,
+        matchedTemplateName: String? = null
     ) {
         val records = getRecords(context)
         for (i in 0 until records.length()) {
@@ -1342,6 +1364,8 @@ object LedgerStorage {
                 if (itemsJson != null) obj.put("itemsJson", itemsJson)
                 if (isPending != null) obj.put("isPending", isPending)
                 if (cardSettled != null) obj.put("cardSettled", cardSettled)
+                if (matchedTemplateId != null) obj.put("matchedTemplateId", matchedTemplateId.trim())
+                if (matchedTemplateName != null) obj.put("matchedTemplateName", matchedTemplateName.trim())
                 break
             }
         }
