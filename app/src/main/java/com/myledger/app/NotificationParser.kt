@@ -5,7 +5,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
-import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -55,7 +54,27 @@ data class TemplatePreviewResult(
     val cleanedText: String,
     val itemExcludedText: String,
     val remainingTextAfterItems: String,
-    val parsed: ParsedNotification
+    val parsed: ParsedNotification,
+    val extractionSources: Map<String, String> = emptyMap(),
+    val warnings: List<String> = emptyList()
+)
+
+private data class SpanMatch(
+    val text: String,
+    val fullRange: IntRange,
+    val valueRange: IntRange
+)
+
+private data class AmountCandidate(
+    val value: Long,
+    val range: IntRange,
+    val hasCurrencyUnit: Boolean
+)
+
+private data class AmountExtractionOutcome(
+    val amount: Long?,
+    val range: IntRange?,
+    val source: String
 )
 
 object NotificationParser {
@@ -87,6 +106,11 @@ object NotificationParser {
         "FROM_ACCOUNT",
         "PAYMENT_METHOD",
         "TO_ACCOUNT"
+    )
+
+    private val NON_CURRENCY_UNIT_REGEX = Regex(
+        "^\\s*(?:ml|mg|kg|cm|mm|kcal|oz|ea|g|l|m|개입|인분|개|입|봉|팩|병|박스|캔|매|장|권|회|차|년|월|일|시|분|초|%|점|명|인|호|층|번)(?![가-힣a-zA-Z0-9])",
+        RegexOption.IGNORE_CASE
     )
 
     private val parsedMetaCache = object : LinkedHashMap<String, ParsedMetaCacheEntry>(64, 0.75f, true) {
@@ -131,24 +155,14 @@ object NotificationParser {
     }
 
     private fun matchesKeywordExpression(haystackLower: String, expression: String): Boolean {
-        val groups = expression.split("|", "\n")
-            .map { grp ->
-                grp.split(",")
-                    .map { it.trim().lowercase(Locale.KOREA) }
-                    .filter { it.isNotEmpty() }
-            }
-            .filter { it.isNotEmpty() }
-        if (groups.isEmpty()) return false
-        return groups.any { groupTokens ->
-            groupTokens.all { tok -> LedgerStorage.matchesWildcardToken(haystackLower, tok) }
-        }
+        return LedgerStorage.matchesKeywordGroups(haystackLower, expression)
     }
 
     fun findMatchingTemplate(templates: List<ParserTemplate>, text: String): ParserTemplate? {
         val lower = text.lowercase(Locale.KOREA)
         if (lower.isBlank()) return null
         for (tpl in templates) {
-            if (tpl.includeWords.isBlank()) continue
+            if (!LedgerStorage.hasAnyKeyword(tpl.includeWords)) continue
             if (matchesKeywordExpression(lower, tpl.includeWords)) {
                 return tpl
             }
@@ -160,7 +174,7 @@ object NotificationParser {
         val lower = text.lowercase(Locale.KOREA)
         if (lower.isBlank()) return emptyList()
         return templates.filter { tpl ->
-            tpl.includeWords.isNotBlank() && matchesKeywordExpression(lower, tpl.includeWords)
+            LedgerStorage.hasAnyKeyword(tpl.includeWords) && matchesKeywordExpression(lower, tpl.includeWords)
         }
     }
 
@@ -168,67 +182,28 @@ object NotificationParser {
         val lower = text.lowercase(Locale.KOREA)
         if (lower.isBlank()) return null
         for (fe in fixedList) {
-            val kw = fe.keyword.trim()
-            if (kw.isEmpty()) continue
-            if (matchesKeywordExpression(lower, kw)) {
+            if (!LedgerStorage.hasAnyKeyword(fe.keyword)) continue
+            if (matchesKeywordExpression(lower, fe.keyword)) {
                 return fe
             }
         }
         return null
     }
 
+    // 필터 판정 순서: 1) 단어 통과·무시 규칙 -> 2) 템플릿 -> 3) 자동이체 (사전 납부예정 제거)
     fun evaluateFilterDecision(
         context: Context,
         text: String,
-        allowPreBillUpdate: Boolean = true
+        @Suppress("UNUSED_PARAMETER") allowPreBillUpdate: Boolean = true
     ): FilterDecision {
         val lower = text.lowercase(Locale.KOREA)
         if (lower.isBlank()) return FilterDecision.UNMATCHED
 
-        // 1. 자동이체 변동금액 사전 납부예정 알림 체크
-        val fixedList = LedgerStorage.getFixedExpenses(context)
-        for (fe in fixedList) {
-            val meta = FixedRuleMetaStore.getMeta(context, fe.id)
-            if (!meta.enabled) continue
-            val preKw = meta.preBillKeyword.trim()
-            if (preKw.isNotEmpty() && matchesKeywordExpression(lower, preKw)) {
-                if (allowPreBillUpdate) {
-                    val extractedAmt = extractFirstAmount(text)
-                    if (extractedAmt > 0L) {
-                        val ym = FixedRuleMetaStore.currentYearMonth()
-                        FixedRuleMetaStore.saveMeta(
-                            context,
-                            fe.id,
-                            meta.copy(expectedAmount = extractedAmt, expectedYm = ym)
-                        )
-                    }
-                }
-                return FilterDecision.IGNORE
-            }
-        }
-
-        // 2. 양식 규칙(템플릿)에 직접 일치하는지 먼저 확인 (목록 위쪽 순서대로 우선 적용)
-        val templates = LedgerStorage.getParserTemplates(context)
-        val matchedTpl = findMatchingTemplate(templates, text)
-        if (matchedTpl != null) {
-            return if (matchedTpl.actionType == "delete") {
-                FilterDecision.IGNORE
-            } else {
-                FilterDecision.PASS
-            }
-        }
-
-        // 3. 자동이체·고정 규칙에 직접 일치하면 통과 (목록 위쪽 순서대로 우선 적용)
-        val activeFixed = fixedList.filter { FixedRuleMetaStore.getMeta(context, it.id).enabled }
-        if (findMatchingFixedExpense(activeFixed, text) != null) {
-            return FilterDecision.PASS
-        }
-
-        // 4. 단어 통과·무시·자동분류 규칙 평가 (목록 위쪽 순서대로 우선 적용)
+        // 1. 단어 통과·무시·자동분류 규칙 최우선 평가 (목록 위쪽 순서대로 우선 적용)
         val rules = LedgerStorage.getAutoRules(context)
         for (rule in rules) {
-            val hasInclude = rule.keyword.isNotBlank()
-            val hasIgnore = rule.ignoreKeywords.isNotBlank()
+            val hasInclude = LedgerStorage.hasAnyKeyword(rule.keyword)
+            val hasIgnore = LedgerStorage.hasAnyKeyword(rule.ignoreKeywords)
             val incMatched = hasInclude && matchesKeywordExpression(lower, rule.keyword)
             val ignMatched = hasIgnore && matchesKeywordExpression(lower, rule.ignoreKeywords)
 
@@ -240,6 +215,25 @@ object NotificationParser {
                 if (incMatched) return FilterDecision.PASS
                 if (ignMatched) return FilterDecision.IGNORE
             }
+        }
+
+        // 2. 양식 규칙(템플릿) 평가 (목록 위쪽 순서대로 우선 적용)
+        val templates = LedgerStorage.getParserTemplates(context)
+        val matchedTpl = findMatchingTemplate(templates, text)
+        if (matchedTpl != null) {
+            return if (matchedTpl.actionType == "delete") {
+                FilterDecision.IGNORE
+            } else {
+                FilterDecision.PASS
+            }
+        }
+
+        // 3. 자동이체·고정 규칙 평가 (목록 위쪽 순서대로 우선 적용)
+        val activeFixed = LedgerStorage.getFixedExpenses(context).filter {
+            FixedRuleMetaStore.getMeta(context, it.id).enabled
+        }
+        if (findMatchingFixedExpense(activeFixed, text) != null) {
+            return FilterDecision.PASS
         }
 
         return FilterDecision.UNMATCHED
@@ -264,7 +258,7 @@ object NotificationParser {
                     matchedTemplateName = matchedTpl.name
                 )
             }
-            val result = parseWithTemplate(context, matchedTpl, rawCombined, title.trim()).parsed
+            val result = parseWithTemplate(context, matchedTpl, rawCombined).parsed
             cacheParsedMeta(
                 listOf(rawCombined, result.cleanRawText),
                 ParsedMetaCacheEntry(
@@ -282,7 +276,7 @@ object NotificationParser {
         }
         val matchedFixed = findMatchingFixedExpense(fixedList, rawCombined)
         if (matchedFixed != null) {
-            val result = parseWithFixedRule(context, matchedFixed, rawCombined, title.trim())
+            val result = parseWithFixedRule(matchedFixed, rawCombined, title.trim())
             cacheParsedMeta(
                 listOf(rawCombined, result.cleanRawText),
                 ParsedMetaCacheEntry(
@@ -330,11 +324,11 @@ object NotificationParser {
                 parsed = emptyParsedResult(cleaned).copy(
                     matchedTemplateId = tpl.id,
                     matchedTemplateName = tpl.name
-                )
+                ),
+                extractionSources = mapOf("ACTION" to "자동삭제 템플릿")
             )
         }
-        val firstLine = trimmed.lineSequence().firstOrNull()?.trim().orEmpty()
-        return parseWithTemplate(context, tpl, trimmed, firstLine)
+        return parseWithTemplate(context, tpl, trimmed)
     }
 
     private fun emptyParsedResult(raw: String): ParsedNotification {
@@ -356,14 +350,25 @@ object NotificationParser {
         )
     }
 
-    // ===== [NotificationParser.kt 1/2 끝 · 바로 아래 새 줄에 2/2를 이어서 붙여넣으세요] =====
-    // ===== [NotificationParser.kt 2/2 시작 · 마지막 조각] =====
+    private fun normTextMode(raw: String): String {
+        val m = raw.trim().uppercase(Locale.KOREA)
+        return if (m.isEmpty() || m == "AUTO") "NONE" else m
+    }
+
+    private fun normAmountMode(raw: String): String {
+        val m = raw.trim().uppercase(Locale.KOREA)
+        return if (m.isEmpty() || m == "AUTO") "FIRST" else m
+    }
+
+    private fun normTimeMode(raw: String): String {
+        val m = raw.trim().uppercase(Locale.KOREA)
+        return if (m.isEmpty() || m == "AUTO") "RECEIPT_TIME" else m
+    }
 
     private fun parseWithTemplate(
         context: Context,
         tpl: ParserTemplate,
-        rawText: String,
-        fallbackTitle: String
+        rawText: String
     ): TemplatePreviewResult {
         val cleanedText = applyExclusionRules(rawText, tpl.excludeWords)
         val itemExcludedText = applyExclusionRules(cleanedText, tpl.itemExcludeWords)
@@ -378,184 +383,221 @@ object NotificationParser {
         }
         val baseCategory = normalizeCategory(tpl.category.ifBlank { if (type == "inc") "수입" else "기타" })
 
+        val orderSteps = parseExtractionOrder(tpl.extractionOrder)
+        val sources = linkedMapOf<String, String>()
+        val warnings = mutableListOf<String>()
+
         val extractedItems = mutableListOf<ParsedItemEntry>()
         var workingText = itemExcludedText
-
-        val orderSteps = parseExtractionOrder(tpl.extractionOrder)
-        val runItemsFirst = orderSteps.contains("ITEMS") ||
-            tpl.itemMode.uppercase(Locale.KOREA) != "AUTO"
-
-        if (runItemsFirst && tpl.multiItemEnabled) {
-            val (items, remaining) = extractMultipleItems(
-                sourceText = itemExcludedText,
-                tpl = tpl,
-                defaultCategory = baseCategory
-            )
-            extractedItems.addAll(items)
-            if (tpl.excludeExtractedItems) {
-                workingText = remaining
-            }
-        }
-
-        val remainingTextAfterItems = workingText
-        val fieldSource = workingText.ifBlank { cleanedText }
+        var remainingTextAfterItems = itemExcludedText
+        var itemsExecuted = false
 
         var outTitle = ""
         var outMerchant = ""
         var outFromAcc = ""
         var outPayMethod = ""
         var outToAcc = ""
-        var outAmount = 0L
+        var outAmount: Long? = null
         var outQuantity = ""
         var outTimestamp: Long? = null
         var outDateLabel = ""
 
-        for (step in orderSteps) {
+        val itemModeNorm = normTextMode(tpl.itemMode)
+        val itemAmtIdx = orderSteps.indexOf("ITEM_AMOUNT").let { if (it < 0) 99 else it }
+        val itemQtyIdx = orderSteps.indexOf("ITEM_QUANTITY").let { if (it < 0) 99 else it }
+        val extractQtyBeforeAmt = itemQtyIdx < itemAmtIdx
+
+        fun runItemExtraction() {
+            if (itemsExecuted) return
+            itemsExecuted = true
+            if (itemModeNorm == "NONE") {
+                sources["ITEMS"] = "사용 안 함 (저장 시 단일 품목 1건으로 자동 저장)"
+                return
+            }
+            val (items, remaining, itemWarn) = extractMultipleItems(
+                sourceText = workingText,
+                tpl = tpl,
+                defaultCategory = baseCategory,
+                extractQtyBeforeAmt = extractQtyBeforeAmt
+            )
+            extractedItems.addAll(items)
+            warnings.addAll(itemWarn)
+            if (tpl.excludeExtractedItems && items.isNotEmpty()) {
+                workingText = remaining
+            }
+            remainingTextAfterItems = workingText
+            sources["ITEMS"] = if (items.isNotEmpty()) {
+                "${items.size}건 추출 성공 (${modeKoreanName(itemModeNorm)})"
+            } else {
+                "추출 실패 (${modeKoreanName(itemModeNorm)} 일치 없음)"
+            }
+        }
+
+        fun runStep(step: String) {
+            val currentSource = workingText
             when (step) {
+                "ITEMS" -> runItemExtraction()
                 "AMOUNT" -> {
-                    outAmount = extractAmountByRule(
-                        text = fieldSource,
-                        fallbackText = cleanedText,
-                        mode = tpl.amountMode,
-                        value = tpl.amountValue,
-                        start = tpl.amountStart,
-                        end = tpl.amountEnd
-                    )
+                    val mode = normAmountMode(tpl.amountMode)
+                    if (mode == "ITEM_SUM") {
+                        if (!itemsExecuted && itemModeNorm != "NONE") runItemExtraction()
+                        if (extractedItems.isNotEmpty()) {
+                            outAmount = extractedItems.sumOf { it.amount }
+                            sources["AMOUNT"] = "세부품목 합산 (${extractedItems.size}건)"
+                        } else {
+                            outAmount = null
+                            sources["AMOUNT"] = "추출 실패 (세부품목 없음)"
+                        }
+                    } else {
+                        val outcome = extractAmountByRule(
+                            text = currentSource,
+                            mode = mode,
+                            value = tpl.amountValue,
+                            start = tpl.amountStart,
+                            end = tpl.amountEnd
+                        )
+                        outAmount = outcome.amount
+                        sources["AMOUNT"] = outcome.source
+                    }
                 }
                 "QUANTITY" -> {
-                    outQuantity = extractTextByRule(
-                        text = fieldSource,
-                        mode = tpl.quantityMode,
-                        value = tpl.quantityValue,
-                        start = tpl.quantityStart,
-                        end = tpl.quantityEnd
-                    )
+                    val mode = normTextMode(tpl.quantityMode)
+                    when (mode) {
+                        "NONE" -> {
+                            outQuantity = ""
+                            sources["QUANTITY"] = "사용 안 함"
+                        }
+                        "ITEM_SUM" -> {
+                            if (!itemsExecuted && itemModeNorm != "NONE") runItemExtraction()
+                            if (extractedItems.isNotEmpty()) {
+                                val sumQ = extractedItems.sumOf { it.qty.coerceAtLeast(1) }
+                                outQuantity = "${sumQ}개"
+                                sources["QUANTITY"] = "세부품목 수량 합산 (${sumQ}개)"
+                            } else {
+                                outQuantity = ""
+                                sources["QUANTITY"] = "추출 실패 (세부품목 없음)"
+                            }
+                        }
+                        else -> {
+                            val hit = extractTextByRule(currentSource, mode, tpl.quantityValue, tpl.quantityStart, tpl.quantityEnd)
+                            outQuantity = hit.orEmpty()
+                            sources["QUANTITY"] = if (hit != null) "규칙 성공 (${modeKoreanName(mode)})" else "추출 실패 (${modeKoreanName(mode)} 일치 없음)"
+                        }
+                    }
                 }
                 "TIME" -> {
-                    val timeRaw = extractTextByRule(
-                        text = fieldSource,
-                        mode = tpl.timeMode,
-                        value = tpl.timeValue,
-                        start = tpl.timeStart,
-                        end = tpl.timeEnd
-                    )
-                    if (timeRaw.isNotBlank()) {
-                        val (ts, label) = parseTimeString(timeRaw)
-                        outTimestamp = ts
-                        outDateLabel = label
+                    val mode = normTimeMode(tpl.timeMode)
+                    if (mode == "RECEIPT_TIME" || mode == "NONE") {
+                        outTimestamp = null
+                        outDateLabel = ""
+                        sources["TIME"] = "알림 수신 시각 사용"
+                    } else {
+                        val timeRaw = extractTextByRule(currentSource, mode, tpl.timeValue, tpl.timeStart, tpl.timeEnd)
+                        if (timeRaw != null && timeRaw.isNotBlank()) {
+                            val (ts, label) = parseTimeStringStrict(timeRaw)
+                            outTimestamp = ts
+                            outDateLabel = label
+                            sources["TIME"] = if (ts != null) {
+                                "규칙 성공 (${modeKoreanName(mode)} · 연·월·일 반영)"
+                            } else {
+                                "문자 추출됨 (${modeKoreanName(mode)} · 연/날짜 누락으로 수신시각 정렬)"
+                            }
+                        } else {
+                            outTimestamp = null
+                            outDateLabel = ""
+                            sources["TIME"] = "추출 실패 (${modeKoreanName(mode)} 일치 없음)"
+                        }
                     }
                 }
                 "TITLE" -> {
-                    outTitle = extractTextByRule(
-                        text = fieldSource,
-                        mode = tpl.titleMode,
-                        value = tpl.titleValue,
-                        start = tpl.titleStart,
-                        end = tpl.titleEnd
-                    )
+                    val mode = normTextMode(tpl.titleMode)
+                    if (mode == "NONE") {
+                        outTitle = ""
+                        sources["TITLE"] = "사용 안 함"
+                    } else {
+                        val hit = extractTextByRule(currentSource, mode, tpl.titleValue, tpl.titleStart, tpl.titleEnd)
+                        outTitle = hit.orEmpty()
+                        sources["TITLE"] = if (hit != null) "규칙 성공 (${modeKoreanName(mode)})" else "추출 실패 (${modeKoreanName(mode)} 일치 없음)"
+                    }
                 }
                 "MERCHANT" -> {
-                    outMerchant = extractTextByRule(
-                        text = fieldSource,
-                        mode = tpl.merchantMode,
-                        value = tpl.merchantValue,
-                        start = tpl.merchantStart,
-                        end = tpl.merchantEnd
-                    )
+                    val mode = normTextMode(tpl.merchantMode)
+                    if (mode == "NONE") {
+                        outMerchant = ""
+                        sources["MERCHANT"] = "사용 안 함"
+                    } else {
+                        val hit = extractTextByRule(currentSource, mode, tpl.merchantValue, tpl.merchantStart, tpl.merchantEnd)
+                        outMerchant = hit.orEmpty()
+                        sources["MERCHANT"] = if (hit != null) "규칙 성공 (${modeKoreanName(mode)})" else "추출 실패 (${modeKoreanName(mode)} 일치 없음)"
+                    }
                 }
                 "FROM_ACCOUNT" -> {
-                    outFromAcc = resolveAccountField(
-                        text = fieldSource,
-                        mode = tpl.fromAccountMode,
-                        value = tpl.fromAccountValue,
-                        start = tpl.fromAccountStart,
-                        end = tpl.fromAccountEnd,
-                        accounts = accounts
-                    )
+                    val mode = normTextMode(tpl.fromAccountMode)
+                    if (mode == "NONE") {
+                        outFromAcc = ""
+                        sources["FROM_ACCOUNT"] = "사용 안 함"
+                    } else {
+                        val hit = resolveAccountField(currentSource, mode, tpl.fromAccountValue, tpl.fromAccountStart, tpl.fromAccountEnd, accounts)
+                        outFromAcc = hit.orEmpty()
+                        sources["FROM_ACCOUNT"] = if (hit != null) "규칙 성공 (${modeKoreanName(mode)})" else "추출 실패 (${modeKoreanName(mode)} 일치 없음)"
+                    }
                 }
                 "PAYMENT_METHOD" -> {
-                    val (cardName, linkedAccName) = resolveCardField(
-                        text = fieldSource,
-                        mode = tpl.paymentMethodMode,
-                        value = tpl.paymentMethodValue,
-                        start = tpl.paymentMethodStart,
-                        end = tpl.paymentMethodEnd,
-                        cards = cards,
-                        accounts = accounts
-                    )
-                    outPayMethod = cardName
-                    if (outFromAcc.isBlank() && linkedAccName.isNotBlank()) {
-                        outFromAcc = linkedAccName
+                    val mode = normTextMode(tpl.paymentMethodMode)
+                    if (mode == "NONE") {
+                        outPayMethod = ""
+                        sources["PAYMENT_METHOD"] = "사용 안 함"
+                    } else {
+                        val (cardName, linkedAccName) = resolveCardField(
+                            text = currentSource,
+                            mode = mode,
+                            value = tpl.paymentMethodValue,
+                            start = tpl.paymentMethodStart,
+                            end = tpl.paymentMethodEnd,
+                            cards = cards,
+                            accounts = accounts
+                        )
+                        outPayMethod = cardName.orEmpty()
+                        sources["PAYMENT_METHOD"] = if (cardName != null) "규칙 성공 (${modeKoreanName(mode)})" else "추출 실패 (${modeKoreanName(mode)} 일치 없음)"
+                        if (outFromAcc.isBlank() && linkedAccName.isNotBlank()) {
+                            outFromAcc = linkedAccName
+                            sources["FROM_ACCOUNT"] = "카드 연결 통장 자동 채움"
+                        }
                     }
                 }
                 "TO_ACCOUNT" -> {
-                    outToAcc = resolveAccountField(
-                        text = fieldSource,
-                        mode = tpl.toAccountMode,
-                        value = tpl.toAccountValue,
-                        start = tpl.toAccountStart,
-                        end = tpl.toAccountEnd,
-                        accounts = accounts
-                    )
+                    val mode = normTextMode(tpl.toAccountMode)
+                    if (mode == "NONE") {
+                        outToAcc = ""
+                        sources["TO_ACCOUNT"] = "사용 안 함"
+                    } else {
+                        val hit = resolveAccountField(currentSource, mode, tpl.toAccountValue, tpl.toAccountStart, tpl.toAccountEnd, accounts)
+                        outToAcc = hit.orEmpty()
+                        sources["TO_ACCOUNT"] = if (hit != null) "규칙 성공 (${modeKoreanName(mode)})" else "추출 실패 (${modeKoreanName(mode)} 일치 없음)"
+                    }
                 }
             }
         }
 
-        // 누락된 필드 보완 (순서 목록에 빠져 있어도 설정되어 있으면 추출)
-        if (outAmount <= 0L) {
-            outAmount = extractAmountByRule(
-                text = fieldSource,
-                fallbackText = cleanedText,
-                mode = tpl.amountMode,
-                value = tpl.amountValue,
-                start = tpl.amountStart,
-                end = tpl.amountEnd
-            )
-        }
-        if (outAmount <= 0L && extractedItems.isNotEmpty()) {
-            outAmount = extractedItems.sumOf { it.amount }
-        }
-        if (outAmount <= 0L) {
-            outAmount = extractFirstAmount(cleanedText)
-        }
-
-        if (outPayMethod.isBlank() && tpl.paymentMethodMode.uppercase(Locale.KOREA) != "AUTO") {
-            val (cardName, linkedAccName) = resolveCardField(
-                text = fieldSource,
-                mode = tpl.paymentMethodMode,
-                value = tpl.paymentMethodValue,
-                start = tpl.paymentMethodStart,
-                end = tpl.paymentMethodEnd,
-                cards = cards,
-                accounts = accounts
-            )
-            outPayMethod = cardName
-            if (outFromAcc.isBlank() && linkedAccName.isNotBlank()) {
-                outFromAcc = linkedAccName
+        val executedSteps = mutableSetOf<String>()
+        for (step in orderSteps) {
+            if (executedSteps.add(step)) {
+                runStep(step)
             }
         }
-        if (outFromAcc.isBlank() && tpl.fromAccountMode.uppercase(Locale.KOREA) != "AUTO") {
-            outFromAcc = resolveAccountField(
-                text = fieldSource,
-                mode = tpl.fromAccountMode,
-                value = tpl.fromAccountValue,
-                start = tpl.fromAccountStart,
-                end = tpl.fromAccountEnd,
-                accounts = accounts
-            )
-        }
-        if (outToAcc.isBlank() && tpl.toAccountMode.uppercase(Locale.KOREA) != "AUTO") {
-            outToAcc = resolveAccountField(
-                text = fieldSource,
-                mode = tpl.toAccountMode,
-                value = tpl.toAccountValue,
-                start = tpl.toAccountStart,
-                end = tpl.toAccountEnd,
-                accounts = accounts
-            )
+
+        // 순서 목록에서 빠져 있지만 규칙이 설정되어 있는 필드 보완 실행 (규칙 없는 항목은 빈칸 유지)
+        val allFieldSteps = listOf(
+            "ITEMS", "AMOUNT", "QUANTITY", "TIME", "TITLE", "MERCHANT",
+            "FROM_ACCOUNT", "PAYMENT_METHOD", "TO_ACCOUNT"
+        )
+        for (step in allFieldSteps) {
+            if (!executedSteps.contains(step)) {
+                runStep(step)
+            }
         }
 
-        // 카드가 선택됐는데 보낸 통장이 아직 비어 있으면 카드 연결 통장 자동 채움
+        // 카드가 선택/추출됐는데 보낸 통장이 비어 있으면 카드 연결 통장 자동 채움 (유지)
         if (outPayMethod.isNotBlank() && outFromAcc.isBlank()) {
             val matchedCard = cards.firstOrNull {
                 it.name.equals(outPayMethod, ignoreCase = true) ||
@@ -565,28 +607,19 @@ object NotificationParser {
                 val acc = accounts.firstOrNull { it.id == matchedCard.linkedAccountId }
                 if (acc != null) {
                     outFromAcc = formatAccountName(acc)
+                    sources["FROM_ACCOUNT"] = "카드 연결 통장 자동 채움"
                 }
             }
         }
 
-        if (outMerchant.isBlank()) {
-            outMerchant = outTitle.ifBlank { guessMerchant(fieldSource, fallbackTitle, tpl.name) }
-        }
-        if (outTitle.isBlank()) {
-            outTitle = outMerchant.ifBlank { tpl.name }
-        }
-        if (outQuantity.isBlank() && extractedItems.isNotEmpty()) {
-            val totalQ = extractedItems.sumOf { it.qty.coerceAtLeast(1) }
-            outQuantity = "${totalQ}개"
-        }
-
+        val finalAmount = outAmount ?: 0L
         val itemsJson = serializeItems(extractedItems)
         val itemSummary = formatItemsSummary(extractedItems)
         val balanceInfo = extractBalanceInfo(cleanedText)
         val isPending = tpl.isPendingPayment && type != "inc"
 
         val parsed = ParsedNotification(
-            shouldSave = outAmount > 0L,
+            shouldSave = (outAmount != null && finalAmount > 0L),
             type = type,
             category = baseCategory,
             title = outTitle,
@@ -597,7 +630,7 @@ object NotificationParser {
             balanceInfo = balanceInfo,
             itemSummary = itemSummary,
             totalQuantity = outQuantity,
-            amount = outAmount,
+            amount = finalAmount,
             cleanRawText = cleanedText,
             itemsJson = itemsJson,
             parsedTimestamp = outTimestamp,
@@ -611,12 +644,13 @@ object NotificationParser {
             cleanedText = cleanedText,
             itemExcludedText = itemExcludedText,
             remainingTextAfterItems = remainingTextAfterItems,
-            parsed = parsed
+            parsed = parsed,
+            extractionSources = sources,
+            warnings = warnings
         )
     }
 
     private fun parseWithFixedRule(
-        context: Context,
         fe: FixedExpenseItem,
         rawText: String,
         fallbackTitle: String
@@ -631,14 +665,14 @@ object NotificationParser {
         val category = normalizeCategory(fe.category.ifBlank { defaultCat })
 
         val extractedAmt = extractFirstAmount(cleanedText)
-        val amount = if (extractedAmt > 0L) extractedAmt else fe.amount
+        val amount = if (extractedAmt != null && extractedAmt > 0L) extractedAmt else fe.amount
 
         val title = fe.title.ifBlank { fallbackTitle }
-        val merchant = fe.merchant.ifBlank { fe.title.ifBlank { guessMerchant(cleanedText, fallbackTitle, "자동이체") } }
+        val merchant = fe.merchant.ifBlank { fe.title }
         val fromAcc = fe.fromAccount
         val toAcc = if (type == "inc") fe.toAccount.ifBlank { fe.fromAccount } else fe.toAccount
 
-        val items = listOf(ParsedItemEntry(title, 1, amount, category))
+        val items = listOf(ParsedItemEntry(title.ifBlank { "자동이체" }, 1, amount, category))
 
         return ParsedNotification(
             shouldSave = amount > 0L,
@@ -668,7 +702,7 @@ object NotificationParser {
         rawCombined: String
     ): ParsedNotification {
         val lower = rawCombined.lowercase(Locale.KOREA)
-        val amount = extractFirstAmount(rawCombined)
+        val amount = extractFirstAmount(rawCombined) ?: 0L
         if (amount <= 0L) return emptyParsedResult(rawCombined)
 
         var type = when {
@@ -682,7 +716,7 @@ object NotificationParser {
         val rules = LedgerStorage.getAutoRules(context)
         for (rule in rules) {
             if (rule.action != "transfer" && rule.action != "category") continue
-            if (rule.keyword.isNotBlank() && matchesKeywordExpression(lower, rule.keyword)) {
+            if (LedgerStorage.hasAnyKeyword(rule.keyword) && matchesKeywordExpression(lower, rule.keyword)) {
                 if (rule.action == "transfer") {
                     type = "trn"
                     category = "고정 지출"
@@ -734,26 +768,32 @@ object NotificationParser {
             }
         }
 
+        val effectiveTitle = title.ifBlank { merchant }
+        val singleItem = listOf(ParsedItemEntry(effectiveTitle, 1, amount, category))
+
         return ParsedNotification(
             shouldSave = true,
             type = type,
             category = category,
-            title = title.ifBlank { merchant },
+            title = effectiveTitle,
             merchant = merchant,
             fromAccount = if (type == "inc") "" else matchedFromAcc,
             paymentMethod = matchedCardName,
             toAccount = if (type == "inc") matchedFromAcc else "",
             balanceInfo = extractBalanceInfo(rawCombined),
-            itemSummary = "",
-            totalQuantity = "",
+            itemSummary = formatItemsSummary(singleItem),
+            totalQuantity = "1개",
             amount = amount,
             cleanRawText = rawCombined,
-            itemsJson = "[]",
+            itemsJson = serializeItems(singleItem),
             isPending = isPending,
             matchedTemplateId = "",
             matchedTemplateName = ""
         )
     }
+
+    // ===== [NotificationParser.kt 1/2 끝 · 바로 아래 새 줄에 2/2를 이어서 붙여넣으세요] =====
+    // ===== [NotificationParser.kt 2/2 시작 · 마지막 조각] =====
 
     private fun parseExtractionOrder(rawOrder: String): List<String> {
         if (rawOrder.isBlank()) return DEFAULT_EXTRACTION_ORDER
@@ -765,44 +805,47 @@ object NotificationParser {
     }
 
     private fun applyExclusionRules(source: String, rawRules: String): String {
-        if (source.isBlank() || rawRules.isBlank()) return source
+        if (source.isEmpty() || rawRules.isEmpty()) return source
         var text = source
-        val tokens = rawRules.split(",", "\n")
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
+        val ruleSet = LedgerStorage.parseExcludeRuleSet(rawRules)
 
-        for (tok in tokens) {
-            if (tok.contains("~")) {
-                val parts = tok.split("~", limit = 2)
-                val startKey = parts[0].trim()
-                val endKey = parts.getOrNull(1)?.trim().orEmpty()
-                if (startKey.isNotEmpty() && endKey.isNotEmpty()) {
-                    var safety = 0
-                    while (safety < 30) {
-                        safety += 1
-                        val sIdx = text.indexOf(startKey, ignoreCase = true)
-                        if (sIdx < 0) break
-                        val eIdx = text.indexOf(endKey, sIdx + startKey.length, ignoreCase = true)
-                        if (eIdx < 0) break
-                        text = text.removeRange(sIdx, eIdx + endKey.length)
-                    }
-                } else if (startKey.isNotEmpty()) {
-                    val sIdx = text.indexOf(startKey, ignoreCase = true)
-                    if (sIdx >= 0) {
-                        text = text.substring(0, sIdx)
-                    }
-                } else if (endKey.isNotEmpty()) {
-                    val eIdx = text.indexOf(endKey, ignoreCase = true)
-                    if (eIdx >= 0) {
-                        text = text.substring(eIdx + endKey.length)
-                    }
+        // 1. 시작~끝 범위 제외 (양쪽 모두 입력된 범위만 안전하게 실행, 띄어쓰기 구분자 보존)
+        for (range in ruleSet.ranges) {
+            val startKey = range.start
+            val endKey = range.end
+            if (startKey.isEmpty() || endKey.isEmpty()) continue
+
+            var safety = 0
+            while (safety < 30) {
+                safety += 1
+                val sIdx = text.indexOf(startKey, ignoreCase = true)
+                if (sIdx < 0) break
+                val afterStart = sIdx + startKey.length
+                val eIdx = text.indexOf(endKey, afterStart, ignoreCase = true)
+                if (eIdx < 0) break
+
+                val removeStart = when (range.mode.uppercase(Locale.KOREA)) {
+                    "EX", "INC_E" -> afterStart
+                    else -> sIdx
                 }
-            } else if (tok.contains("*")) {
-                val regexPattern = tok.split("*").joinToString(".*?") { Regex.escape(it) }
+                val removeEnd = when (range.mode.uppercase(Locale.KOREA)) {
+                    "EX", "INC_S" -> eIdx
+                    else -> eIdx + endKey.length
+                }
+                if (removeEnd <= removeStart) break
+                text = text.removeRange(removeStart, removeEnd)
+            }
+        }
+
+        // 2. 단일 제외 단어 (공백 치환 · 줄 전체 삭제 안 함 · 띄어쓰기/쉼표 보존)
+        for (word in ruleSet.words) {
+            if (word.isEmpty()) continue
+            if (word.contains("*")) {
+                val regexPattern = word.split("*").joinToString(".*?") { Regex.escape(it) }
                 text = Regex(regexPattern, setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
                     .replace(text, " ")
             } else {
-                text = text.replace(tok, " ", ignoreCase = true)
+                text = text.replace(word, " ", ignoreCase = true)
             }
         }
 
@@ -815,35 +858,46 @@ object NotificationParser {
     private fun extractMultipleItems(
         sourceText: String,
         tpl: ParserTemplate,
-        defaultCategory: String
-    ): Pair<List<ParsedItemEntry>, String> {
-        val mode = tpl.itemMode.trim().uppercase(Locale.KOREA)
-        if (mode == "AUTO") return emptyList<ParsedItemEntry>() to sourceText
+        defaultCategory: String,
+        extractQtyBeforeAmt: Boolean
+    ): Triple<List<ParsedItemEntry>, String, List<String>> {
+        val mode = normTextMode(tpl.itemMode)
+        if (mode == "NONE") return Triple(emptyList(), sourceText, emptyList())
+
+        val warnings = mutableListOf<String>()
 
         if (mode == "FIXED") {
-            val fixedName = applyExclusionRules(tpl.itemValue.trim(), tpl.itemNameIgnoreWords).trim()
-            if (fixedName.isEmpty()) return emptyList<ParsedItemEntry>() to sourceText
-            val qty = extractQuantityInt(sourceText, tpl.itemQuantityMode, tpl.itemQuantityValue, tpl.itemQuantityStart, tpl.itemQuantityEnd)
-            val amt = extractAmountByRule(sourceText, sourceText, tpl.itemAmountMode, tpl.itemAmountValue, tpl.itemAmountStart, tpl.itemAmountEnd)
-            return listOf(ParsedItemEntry(fixedName, qty, amt, defaultCategory)) to sourceText
+            val fixedName = applyExclusionRules(tpl.itemValue, tpl.itemNameIgnoreWords).trim()
+            if (fixedName.isEmpty()) return Triple(emptyList(), sourceText, emptyList())
+            val qtyRes = extractQuantityByRule(sourceText, tpl.itemQuantityMode, tpl.itemQuantityValue, tpl.itemQuantityStart, tpl.itemQuantityEnd)
+            val amtRes = extractAmountByRule(sourceText, normAmountMode(tpl.itemAmountMode), tpl.itemAmountValue, tpl.itemAmountStart, tpl.itemAmountEnd)
+            return Triple(
+                listOf(ParsedItemEntry(fixedName, qtyRes.first, amtRes.amount ?: 0L, defaultCategory)),
+                sourceText,
+                warnings
+            )
         }
 
-        val blockEnd = tpl.multiItemBlockEnd.trim()
-        val scanRegion = if (blockEnd.isNotEmpty()) {
-            val endPos = sourceText.indexOf(blockEnd, ignoreCase = true)
-            if (endPos > 0) sourceText.substring(0, endPos) else sourceText
+        val blockEnd = tpl.multiItemBlockEnd
+        val blockEndPos = if (blockEnd.isNotEmpty()) {
+            sourceText.indexOf(blockEnd, ignoreCase = true)
         } else {
-            sourceText
+            -1
         }
-        val tailAfterBlock = if (blockEnd.isNotEmpty()) {
-            val endPos = sourceText.indexOf(blockEnd, ignoreCase = true)
-            if (endPos > 0) sourceText.substring(endPos) else ""
-        } else {
-            ""
+        val scanRegion = if (blockEndPos > 0) sourceText.substring(0, blockEndPos) else sourceText
+        val tailAfterBlock = if (blockEndPos > 0) sourceText.substring(blockEndPos) else ""
+
+        if (blockEnd.isEmpty()) {
+            warnings.add("세부 품목 끝 기준 글자가 비어 있어 본문 끝까지 탐색했습니다. (추출된 조각만 정밀 삭제됨)")
+        } else if (blockEndPos < 0) {
+            warnings.add("세부 품목 끝 기준 글자 \"$blockEnd\"를 찾지 못해 본문 끝까지 탐색했습니다.")
         }
+
+        // 사용자가 직접 설정한 총금액 기준 문자가 마지막 품목 뒤에 있으면 상한선으로만 활용 (숨은 단어 없음)
+        val userAmountAnchor = getExplicitAmountAnchor(tpl)
 
         val items = mutableListOf<ParsedItemEntry>()
-        val removedRanges = mutableListOf<IntRange>()
+        val preciseRemovedRanges = mutableListOf<IntRange>()
 
         var cursor = 0
         var safety = 0
@@ -858,63 +912,128 @@ object NotificationParser {
                 end = tpl.itemEnd
             ) ?: break
 
-            val (extractedRaw, spanStart, spanEnd) = match
-            val cleanedName = applyExclusionRules(extractedRaw, tpl.itemNameIgnoreWords)
+            val spanStart = match.fullRange.first
+            val spanEndExclusive = match.fullRange.last + 1
+
+            val cleanedName = applyExclusionRules(match.text, tpl.itemNameIgnoreWords)
                 .replace("\n", " ")
                 .replace(Regex("\\s{2,}"), " ")
                 .trim()
 
-            // 품목 뒤쪽 구간(다음 품목 시작 전까지)을 해당 품목 컨텍스트로 사용
+            // 다음 품목 시작 전까지를 해당 품목 컨텍스트로 사용
             val nextPeek = findNextSpanByRule(
                 text = scanRegion,
-                fromIndex = spanEnd,
+                fromIndex = spanEndExclusive,
                 mode = mode,
                 value = tpl.itemValue,
                 start = tpl.itemStart,
                 end = tpl.itemEnd
             )
-            val contextEnd = nextPeek?.second ?: scanRegion.length
-            val itemContext = scanRegion.substring(spanStart, contextEnd)
+            var contextEnd = nextPeek?.fullRange?.first ?: scanRegion.length
 
-            val itemQty = extractQuantityInt(
-                itemContext,
-                tpl.itemQuantityMode,
-                tpl.itemQuantityValue,
-                tpl.itemQuantityStart,
-                tpl.itemQuantityEnd
-            )
-            val itemAmt = extractAmountByRule(
-                text = itemContext,
-                fallbackText = itemContext,
-                mode = if (tpl.itemAmountMode.equals("AUTO", ignoreCase = true)) "FIRST" else tpl.itemAmountMode,
-                value = tpl.itemAmountValue,
-                start = tpl.itemAmountStart,
-                end = tpl.itemAmountEnd
-            )
+            // 마지막 품목이면서 사용자가 총금액 기준 문자를 직접 지정한 경우, 그 문자 앞까지만 탐색
+            if (nextPeek == null && userAmountAnchor.isNotEmpty()) {
+                val anchorPos = scanRegion.indexOf(userAmountAnchor, spanEndExclusive, ignoreCase = true)
+                if (anchorPos > spanEndExclusive) {
+                    contextEnd = anchorPos
+                }
+            }
 
-            if (cleanedName.isNotEmpty() || itemAmt > 0L) {
+            // 품목명 자체의 숫자(예: 160ml, 5개입)가 가격/수량 추출에 간섭하지 않도록 품목명 이후 구간을 우선 사용
+            val afterNameStart = spanEndExclusive.coerceAtMost(contextEnd)
+            val afterNameText = scanRegion.substring(afterNameStart, contextEnd)
+            val useAfterName = afterNameText.isNotBlank()
+            val ctxBaseOffset = if (useAfterName) afterNameStart else spanStart
+            var ctxWorking = if (useAfterName) afterNameText else scanRegion.substring(spanStart, contextEnd)
+
+            var itemQty = 1
+            var qtyRangeLocal: IntRange? = null
+            var itemAmt = 0L
+            var amtRangeLocal: IntRange? = null
+
+            val itemAmtMode = normAmountMode(tpl.itemAmountMode)
+
+            if (extractQtyBeforeAmt) {
+                val qRes = extractQuantityByRule(
+                    ctxWorking,
+                    tpl.itemQuantityMode,
+                    tpl.itemQuantityValue,
+                    tpl.itemQuantityStart,
+                    tpl.itemQuantityEnd
+                )
+                itemQty = qRes.first
+                qtyRangeLocal = qRes.second
+                if (qtyRangeLocal != null) {
+                    ctxWorking = maskRangeWithSpaces(ctxWorking, qtyRangeLocal)
+                }
+                if (itemAmtMode != "NONE") {
+                    val aRes = extractAmountByRule(
+                        ctxWorking,
+                        itemAmtMode,
+                        tpl.itemAmountValue,
+                        tpl.itemAmountStart,
+                        tpl.itemAmountEnd
+                    )
+                    itemAmt = aRes.amount ?: 0L
+                    amtRangeLocal = aRes.range
+                }
+            } else {
+                if (itemAmtMode != "NONE") {
+                    val aRes = extractAmountByRule(
+                        ctxWorking,
+                        itemAmtMode,
+                        tpl.itemAmountValue,
+                        tpl.itemAmountStart,
+                        tpl.itemAmountEnd
+                    )
+                    itemAmt = aRes.amount ?: 0L
+                    amtRangeLocal = aRes.range
+                    if (amtRangeLocal != null) {
+                        ctxWorking = maskRangeWithSpaces(ctxWorking, amtRangeLocal)
+                    }
+                }
+                val qRes = extractQuantityByRule(
+                    ctxWorking,
+                    tpl.itemQuantityMode,
+                    tpl.itemQuantityValue,
+                    tpl.itemQuantityStart,
+                    tpl.itemQuantityEnd
+                )
+                itemQty = qRes.first
+                qtyRangeLocal = qRes.second
+            }
+
+            if (cleanedName.isNotEmpty() || amtRangeLocal != null) {
                 items.add(
                     ParsedItemEntry(
-                        name = cleanedName.ifEmpty { "품목 ${items.size + 1}" },
+                        name = cleanedName,
                         qty = itemQty,
                         amount = itemAmt,
                         category = defaultCategory
                     )
                 )
-                removedRanges.add(spanStart until contextEnd)
+                // 통째 삭제 금지 -> 실제로 뽑힌 조각(품목명·수량·가격)만 정밀 삭제 목록에 추가
+                preciseRemovedRanges.add(match.fullRange)
+                if (qtyRangeLocal != null) {
+                    preciseRemovedRanges.add((ctxBaseOffset + qtyRangeLocal.first)..(ctxBaseOffset + qtyRangeLocal.last))
+                }
+                if (amtRangeLocal != null) {
+                    preciseRemovedRanges.add((ctxBaseOffset + amtRangeLocal.first)..(ctxBaseOffset + amtRangeLocal.last))
+                }
             }
 
-            if (spanEnd <= cursor) break
-            cursor = spanEnd
+            if (spanEndExclusive <= cursor) break
+            cursor = spanEndExclusive
         }
 
         if (items.isEmpty() || !tpl.excludeExtractedItems) {
-            return items to sourceText
+            return Triple(items, sourceText, warnings)
         }
 
+        val mergedRanges = mergeRanges(preciseRemovedRanges, scanRegion.length)
         val sb = StringBuilder()
         var pos = 0
-        for (r in removedRanges.sortedBy { it.first }) {
+        for (r in mergedRanges) {
             if (r.first > pos) {
                 sb.append(scanRegion.substring(pos, r.first))
             }
@@ -932,13 +1051,59 @@ object NotificationParser {
 
         val remainingClean = sb.toString()
             .lines()
-            .map { it.trim() }
+            .map { it.replace(Regex("[ \\t]{2,}"), " ").trim() }
             .filter { it.isNotEmpty() }
             .joinToString("\n")
 
-        return items to remainingClean
+        return Triple(items, remainingClean, warnings)
     }
 
+    private fun getExplicitAmountAnchor(tpl: ParserTemplate): String {
+        val m = normAmountMode(tpl.amountMode)
+        return when (m) {
+            "AFTER", "AFTER_LAST" -> tpl.amountValue.ifEmpty { tpl.amountStart }
+            "BEFORE", "BEFORE_LAST" -> tpl.amountValue.ifEmpty { tpl.amountEnd }
+            "BETWEEN", "BETWEEN_LAST", "BETWEEN_INCLUDE_START", "BETWEEN_INCLUDE_END", "BETWEEN_INCLUDE_BOTH" -> tpl.amountStart
+            else -> ""
+        }
+    }
+
+    private fun maskRangeWithSpaces(text: String, range: IntRange): String {
+        val s = range.first.coerceIn(0, text.length)
+        val e = (range.last + 1).coerceIn(s, text.length)
+        if (e <= s) return text
+        val arr = text.toCharArray()
+        for (i in s until e) {
+            if (arr[i] != '\n') arr[i] = ' '
+        }
+        return String(arr)
+    }
+
+    private fun mergeRanges(ranges: List<IntRange>, maxLen: Int): List<IntRange> {
+        val valid = ranges
+            .mapNotNull { r ->
+                val s = r.first.coerceIn(0, maxLen)
+                val e = r.last.coerceIn(-1, maxLen - 1)
+                if (s <= e) s..e else null
+            }
+            .sortedBy { it.first }
+        if (valid.isEmpty()) return emptyList()
+        val out = mutableListOf<IntRange>()
+        var cur = valid[0]
+        for (i in 1 until valid.size) {
+            val next = valid[i]
+            if (next.first <= cur.last + 1) {
+                cur = cur.first..maxOf(cur.last, next.last)
+            } else {
+                out.add(cur)
+                cur = next
+            }
+        }
+        out.add(cur)
+        return out
+    }
+
+    // 기준 문자 앞뒤 공백(띄어쓰기)을 자르지 않고 그대로 구분자로 사용 + ~뒤/~앞 줄바꿈 허용
     private fun findNextSpanByRule(
         text: String,
         fromIndex: Int,
@@ -946,33 +1111,94 @@ object NotificationParser {
         value: String,
         start: String,
         end: String
-    ): Triple<String, Int, Int>? {
+    ): SpanMatch? {
         val m = mode.trim().uppercase(Locale.KOREA)
         if (fromIndex >= text.length) return null
 
         return when (m) {
-            "AFTER" -> {
-                val anchor = value.trim().ifEmpty { start.trim() }
+            "AFTER", "AFTER_LAST" -> {
+                val anchor = value.ifEmpty { start }
                 if (anchor.isEmpty()) return null
-                val idx = text.indexOf(anchor, fromIndex, ignoreCase = true)
+                val idx = if (m == "AFTER_LAST") {
+                    text.lastIndexOf(anchor, text.length - 1, ignoreCase = true).let { if (it < fromIndex) -1 else it }
+                } else {
+                    text.indexOf(anchor, fromIndex, ignoreCase = true)
+                }
                 if (idx < 0) return null
                 val contentStart = idx + anchor.length
                 val lineEnd = text.indexOf('\n', contentStart).let { if (it < 0) text.length else it }
-                val piece = text.substring(contentStart, lineEnd).trim()
-                Triple(piece, idx, lineEnd)
+                val sameLinePiece = text.substring(contentStart, lineEnd).trim()
+                if (sameLinePiece.isNotEmpty()) {
+                    SpanMatch(
+                        text = sameLinePiece,
+                        fullRange = idx until lineEnd,
+                        valueRange = contentStart until lineEnd
+                    )
+                } else {
+                    // 같은 줄이 비어 있으면 다음 비어 있지 않은 줄까지 최대 2줄 탐색 (줄바꿈 허용)
+                    var scanPos = lineEnd + 1
+                    var linesChecked = 0
+                    while (scanPos < text.length && linesChecked < 3) {
+                        val nextEnd = text.indexOf('\n', scanPos).let { if (it < 0) text.length else it }
+                        val candidate = text.substring(scanPos, nextEnd).trim()
+                        linesChecked += 1
+                        if (candidate.isNotEmpty()) {
+                            return SpanMatch(
+                                text = candidate,
+                                fullRange = idx until nextEnd,
+                                valueRange = scanPos until nextEnd
+                            )
+                        }
+                        scanPos = nextEnd + 1
+                    }
+                    null
+                }
             }
-            "BEFORE" -> {
-                val anchor = value.trim().ifEmpty { end.trim() }
+            "BEFORE", "BEFORE_LAST" -> {
+                val anchor = value.ifEmpty { end }
                 if (anchor.isEmpty()) return null
-                val idx = text.indexOf(anchor, fromIndex, ignoreCase = true)
+                val idx = if (m == "BEFORE_LAST") {
+                    text.lastIndexOf(anchor, text.length - 1, ignoreCase = true).let { if (it < fromIndex) -1 else it }
+                } else {
+                    text.indexOf(anchor, fromIndex, ignoreCase = true)
+                }
                 if (idx < 0) return null
-                val lineStart = text.lastIndexOf('\n', (idx - 1).coerceAtLeast(0)).let { if (it < fromIndex) fromIndex else it + 1 }
-                val piece = text.substring(lineStart, idx).trim()
-                Triple(piece, lineStart, idx + anchor.length)
+                val lineStart = if (idx == 0) {
+                    0
+                } else {
+                    text.lastIndexOf('\n', idx - 1).let { if (it < fromIndex) fromIndex else it + 1 }
+                }
+                val sameLinePiece = text.substring(lineStart, idx).trim()
+                if (sameLinePiece.isNotEmpty()) {
+                    SpanMatch(
+                        text = sameLinePiece,
+                        fullRange = lineStart until (idx + anchor.length),
+                        valueRange = lineStart until idx
+                    )
+                } else {
+                    // 같은 줄 앞쪽이 비어 있으면 직전 비어 있지 않은 줄까지 최대 2줄 역탐색
+                    var prevLineEnd = lineStart - 1
+                    var linesChecked = 0
+                    while (prevLineEnd > fromIndex && linesChecked < 3) {
+                        val prevLineStart = text.lastIndexOf('\n', prevLineEnd - 1)
+                            .let { if (it < fromIndex) fromIndex else it + 1 }
+                        val candidate = text.substring(prevLineStart, prevLineEnd).trim()
+                        linesChecked += 1
+                        if (candidate.isNotEmpty()) {
+                            return SpanMatch(
+                                text = candidate,
+                                fullRange = prevLineStart until (idx + anchor.length),
+                                valueRange = prevLineStart until prevLineEnd
+                            )
+                        }
+                        prevLineEnd = prevLineStart - 1
+                    }
+                    null
+                }
             }
-            "BETWEEN", "BETWEEN_INCLUDE_START", "BETWEEN_INCLUDE_END", "BETWEEN_INCLUDE_BOTH" -> {
-                val sKey = start.trim()
-                val eKey = end.trim()
+            "BETWEEN", "BETWEEN_LAST", "BETWEEN_INCLUDE_START", "BETWEEN_INCLUDE_END", "BETWEEN_INCLUDE_BOTH" -> {
+                val sKey = start
+                val eKey = end
                 if (sKey.isEmpty() || eKey.isEmpty()) return null
                 val sIdx = text.indexOf(sKey, fromIndex, ignoreCase = true)
                 if (sIdx < 0) return null
@@ -982,7 +1208,11 @@ object NotificationParser {
                 val sliceStart = if (m == "BETWEEN_INCLUDE_START" || m == "BETWEEN_INCLUDE_BOTH") sIdx else afterStart
                 val sliceEnd = if (m == "BETWEEN_INCLUDE_END" || m == "BETWEEN_INCLUDE_BOTH") eIdx + eKey.length else eIdx
                 val piece = text.substring(sliceStart, sliceEnd).trim()
-                Triple(piece, sIdx, eIdx + eKey.length)
+                SpanMatch(
+                    text = piece,
+                    fullRange = sIdx until (eIdx + eKey.length),
+                    valueRange = sliceStart until sliceEnd
+                )
             }
             else -> null
         }
@@ -994,12 +1224,12 @@ object NotificationParser {
         value: String,
         start: String,
         end: String
-    ): String {
-        val m = mode.trim().uppercase(Locale.KOREA)
+    ): String? {
+        val m = normTextMode(mode)
         return when (m) {
-            "AUTO" -> ""
-            "FIXED" -> value.trim()
-            else -> findNextSpanByRule(text, 0, m, value, start, end)?.first.orEmpty()
+            "NONE" -> null
+            "FIXED" -> value.trim().takeIf { it.isNotEmpty() }
+            else -> findNextSpanByRule(text, 0, m, value, start, end)?.text?.takeIf { it.isNotEmpty() }
         }
     }
 
@@ -1010,12 +1240,12 @@ object NotificationParser {
         start: String,
         end: String,
         accounts: List<AccountItem>
-    ): String {
-        val m = mode.trim().uppercase(Locale.KOREA)
+    ): String? {
+        val m = normTextMode(mode)
         if (m == "ACCOUNT_SELECT") {
             val id = value.trim()
             val acc = accounts.firstOrNull { it.id == id }
-            return if (acc != null) formatAccountName(acc) else ""
+            return acc?.let { formatAccountName(it) }
         }
         return extractTextByRule(text, m, value, start, end)
     }
@@ -1028,11 +1258,11 @@ object NotificationParser {
         end: String,
         cards: List<CardItem>,
         accounts: List<AccountItem>
-    ): Pair<String, String> {
-        val m = mode.trim().uppercase(Locale.KOREA)
+    ): Pair<String?, String> {
+        val m = normTextMode(mode)
         if (m == "CARD_SELECT") {
             val id = value.trim()
-            val card = cards.firstOrNull { it.id == id } ?: return "" to ""
+            val card = cards.firstOrNull { it.id == id } ?: return null to ""
             val linkedAcc = if (card.linkedAccountId.isNotBlank()) {
                 accounts.firstOrNull { it.id == card.linkedAccountId }?.let { formatAccountName(it) }.orEmpty()
             } else {
@@ -1054,97 +1284,164 @@ object NotificationParser {
 
     private fun extractAmountByRule(
         text: String,
-        fallbackText: String,
         mode: String,
         value: String,
         start: String,
         end: String
-    ): Long {
-        val m = mode.trim().uppercase(Locale.KOREA)
+    ): AmountExtractionOutcome {
+        val m = normAmountMode(mode)
         return when (m) {
-            "FIXED" -> value.replace(Regex("[^0-9]"), "").toLongOrNull() ?: 0L
-            "FIRST", "AUTO" -> extractFirstAmount(text).let { if (it > 0L) it else extractFirstAmount(fallbackText) }
-            "LAST" -> extractLastAmount(text).let { if (it > 0L) it else extractLastAmount(fallbackText) }
+            "NONE" -> AmountExtractionOutcome(null, null, "사용 안 함")
+            "FIXED" -> {
+                val fixed = value.replace(Regex("[^0-9]"), "").toLongOrNull()
+                if (fixed != null) {
+                    AmountExtractionOutcome(fixed, null, "고정 금액 (${fixed}원)")
+                } else {
+                    AmountExtractionOutcome(null, null, "추출 실패 (고정 금액 미입력)")
+                }
+            }
+            "FIRST" -> {
+                val cand = extractAmountCandidates(text).firstOrNull()
+                if (cand != null) {
+                    AmountExtractionOutcome(cand.value, cand.range, "규칙 성공 (첫 번째 금액)")
+                } else {
+                    AmountExtractionOutcome(null, null, "추출 실패 (금액 후보 없음)")
+                }
+            }
+            "LAST" -> {
+                val cand = extractAmountCandidates(text).lastOrNull()
+                if (cand != null) {
+                    AmountExtractionOutcome(cand.value, cand.range, "규칙 성공 (마지막 금액)")
+                } else {
+                    AmountExtractionOutcome(null, null, "추출 실패 (금액 후보 없음)")
+                }
+            }
             else -> {
-                val piece = extractTextByRule(text, m, value, start, end)
-                    .ifBlank { extractTextByRule(fallbackText, m, value, start, end) }
-                extractFirstAmount(piece)
+                val span = findNextSpanByRule(text, 0, m, value, start, end)
+                if (span == null) {
+                    AmountExtractionOutcome(null, null, "추출 실패 (${modeKoreanName(m)} 일치 없음)")
+                } else {
+                    val candidates = extractAmountCandidates(span.text)
+                    val chosen = if (m == "BETWEEN_LAST") candidates.lastOrNull() else candidates.firstOrNull()
+                    if (chosen != null) {
+                        AmountExtractionOutcome(chosen.value, span.fullRange, "규칙 성공 (${modeKoreanName(m)})")
+                    } else {
+                        AmountExtractionOutcome(null, null, "추출 실패 (${modeKoreanName(m)} 구간 내 유효 금액 없음)")
+                    }
+                }
             }
         }
     }
 
-    private fun extractQuantityInt(
+    private fun extractQuantityByRule(
         text: String,
         mode: String,
         value: String,
         start: String,
         end: String
-    ): Int {
-        val m = mode.trim().uppercase(Locale.KOREA)
+    ): Pair<Int, IntRange?> {
+        val m = normTextMode(mode)
+        if (m == "NONE") return 1 to null
         if (m == "FIXED") {
-            return value.replace(Regex("[^0-9]"), "").toIntOrNull()?.coerceAtLeast(1) ?: 1
+            val q = value.replace(Regex("[^0-9]"), "").toIntOrNull()?.coerceAtLeast(1) ?: 1
+            return q to null
         }
-        if (m == "AUTO") {
-            val autoMatch = Regex("([0-9]+)\\s*(?:개|EA|ea|수량|건|병|팩|박스)").find(text)
-            return autoMatch?.groups?.get(1)?.value?.toIntOrNull()?.coerceAtLeast(1) ?: 1
-        }
-        val piece = extractTextByRule(text, m, value, start, end)
-        return Regex("([0-9]+)").find(piece)?.groups?.get(1)?.value?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+        val span = findNextSpanByRule(text, 0, m, value, start, end) ?: return 1 to null
+        val q = Regex("([0-9]+)").find(span.text)?.groups?.get(1)?.value?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+        return q to span.fullRange
     }
 
-    private fun extractAllAmounts(text: String): List<Long> {
+    private fun isPrecededByMinus(text: String, startIdx: Int): Boolean {
+        var i = startIdx - 1
+        while (i >= 0 && (text[i] == ' ' || text[i] == '\t')) {
+            i -= 1
+        }
+        return i >= 0 && (text[i] == '-' || text[i] == '−')
+    }
+
+    private fun isFollowedByNonCurrencyUnit(text: String, endExclusive: Int): Boolean {
+        if (endExclusive >= text.length) return false
+        val tail = text.substring(endExclusive, (endExclusive + 12).coerceAtMost(text.length))
+        return NON_CURRENCY_UNIT_REGEX.containsMatchIn(tail)
+    }
+
+    // 음수(-410원) 차단, 비화폐 단위(ml/g/개/입/일/년/% 등) 차단, 0원 명시 허용
+    private fun extractAmountCandidates(text: String): List<AmountCandidate> {
         if (text.isBlank()) return emptyList()
-        val results = mutableListOf<Long>()
-        val wonRegex = Regex("([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{2,9})\\s*(?:원|KRW|₩)")
+
+        // 1단계: 화폐 단위(원/KRW/₩)가 붙은 금액 (0원 포함 허용)
+        val currencyResults = mutableListOf<AmountCandidate>()
+        val wonRegex = Regex("([0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,9})\\s*(?:원|KRW|₩)")
         for (m in wonRegex.findAll(text)) {
+            val numStart = m.groups[1]?.range?.first ?: m.range.first
+            if (isPrecededByMinus(text, numStart)) continue
             val v = m.groups[1]?.value?.replace(",", "")?.toLongOrNull() ?: continue
-            if (v > 0L) results.add(v)
+            if (v in 0L..999_999_999L) {
+                currencyResults.add(AmountCandidate(v, m.range, hasCurrencyUnit = true))
+            }
         }
-        if (results.isNotEmpty()) return results
+        if (currencyResults.isNotEmpty()) return currencyResults
 
-        val commaRegex = Regex("\\b([0-9]{1,3}(?:,[0-9]{3})+)\\b")
+        // 2단계: 쉼표 포함 금액 (1,000 이상, 음수·비화폐 단위 제외)
+        val commaResults = mutableListOf<AmountCandidate>()
+        val commaRegex = Regex("(?<![0-9\\-:/.,])([0-9]{1,3}(?:,[0-9]{3})+)(?![0-9\\-:/.,])")
         for (m in commaRegex.findAll(text)) {
+            val numStart = m.groups[1]?.range?.first ?: m.range.first
+            val numEndExcl = (m.groups[1]?.range?.last ?: m.range.last) + 1
+            if (isPrecededByMinus(text, numStart)) continue
+            if (isFollowedByNonCurrencyUnit(text, numEndExcl)) continue
             val v = m.groups[1]?.value?.replace(",", "")?.toLongOrNull() ?: continue
-            if (v > 0L) results.add(v)
+            if (v > 0L) {
+                commaResults.add(AmountCandidate(v, m.range, hasCurrencyUnit = false))
+            }
         }
-        if (results.isNotEmpty()) return results
+        if (commaResults.isNotEmpty()) return commaResults
 
-        val plainRegex = Regex("(?<![0-9\\-:/])([0-9]{3,9})(?![0-9\\-:/])")
+        // 3단계: 일반 정수 (음수·날짜·시각·비화폐 단위 제외)
+        val plainResults = mutableListOf<AmountCandidate>()
+        val plainRegex = Regex("(?<![0-9\\-:/.,])([0-9]{3,9})(?![0-9\\-:/.,])")
         for (m in plainRegex.findAll(text)) {
+            val numStart = m.groups[1]?.range?.first ?: m.range.first
+            val numEndExcl = (m.groups[1]?.range?.last ?: m.range.last) + 1
+            if (isPrecededByMinus(text, numStart)) continue
+            if (isFollowedByNonCurrencyUnit(text, numEndExcl)) continue
             val v = m.groups[1]?.value?.toLongOrNull() ?: continue
-            if (v in 100L..999_999_999L) results.add(v)
+            if (v in 100L..999_999_999L) {
+                plainResults.add(AmountCandidate(v, m.range, hasCurrencyUnit = false))
+            }
         }
-        return results
+        return plainResults
     }
 
-    private fun extractFirstAmount(text: String): Long = extractAllAmounts(text).firstOrNull() ?: 0L
-    private fun extractLastAmount(text: String): Long = extractAllAmounts(text).lastOrNull() ?: 0L
+    private fun extractFirstAmount(text: String): Long? = extractAmountCandidates(text).firstOrNull()?.value
 
     private fun extractBalanceInfo(text: String): String {
         val m = Regex("(?:잔액|잔고)\\s*[:：]?\\s*([0-9,]+\\s*원?)").find(text)
         return m?.groups?.get(1)?.value?.trim().orEmpty()
     }
 
-    private fun parseTimeString(rawTime: String): Pair<Long?, String> {
+    // 없는 연도·날짜를 임의로 보정하지 않음 (완전한 연·월·일이 있을 때만 timestamp 생성)
+    private fun parseTimeStringStrict(rawTime: String): Pair<Long?, String> {
         val clean = rawTime.trim()
         if (clean.isEmpty()) return null to ""
 
-        val now = Calendar.getInstance()
-        val curYear = now.get(Calendar.YEAR)
-
-        val patterns = listOf(
+        val fullPatterns = listOf(
             "yyyy-MM-dd HH:mm:ss",
             "yyyy-MM-dd HH:mm",
             "yyyy.MM.dd HH:mm:ss",
             "yyyy.MM.dd HH:mm",
             "yyyy/MM/dd HH:mm:ss",
             "yyyy/MM/dd HH:mm",
+            "yyyy년 M월 d일 HH:mm:ss",
             "yyyy년 M월 d일 HH:mm",
-            "yyyy년 M월 d일 H시 m분"
+            "yyyy년 M월 d일 H시 m분",
+            "yyyy-MM-dd",
+            "yyyy.MM.dd",
+            "yyyy/MM/dd"
         )
-        for (pat in patterns) {
+        for (pat in fullPatterns) {
             try {
-                val sdf = SimpleDateFormat(pat, Locale.KOREA)
+                val sdf = SimpleDateFormat(pat, Locale.KOREA).apply { isLenient = false }
                 val dt = sdf.parse(clean)
                 if (dt != null) {
                     val label = SimpleDateFormat("MM/dd HH:mm", Locale.KOREA).format(dt)
@@ -1154,35 +1451,31 @@ object NotificationParser {
             }
         }
 
-        val mdhm = Regex("([0-9]{1,2})[./\\-월]\\s*([0-9]{1,2})[일]?\\s+([0-9]{1,2}):([0-9]{2})").find(clean)
-        if (mdhm != null) {
-            val mo = mdhm.groups[1]?.value?.toIntOrNull() ?: 1
-            val da = mdhm.groups[2]?.value?.toIntOrNull() ?: 1
-            val ho = mdhm.groups[3]?.value?.toIntOrNull() ?: 0
-            val mi = mdhm.groups[4]?.value?.toIntOrNull() ?: 0
-            val cal = Calendar.getInstance().apply {
-                set(curYear, (mo - 1).coerceIn(0, 11), da.coerceIn(1, 31), ho.coerceIn(0, 23), mi.coerceIn(0, 59), 0)
-                set(Calendar.MILLISECOND, 0)
-            }
-            val label = SimpleDateFormat("MM/dd HH:mm", Locale.KOREA).format(Date(cal.timeInMillis))
-            return cal.timeInMillis to label
-        }
-
-        val hm = Regex("([0-9]{1,2}):([0-9]{2})").find(clean)
-        if (hm != null) {
-            val ho = hm.groups[1]?.value?.toIntOrNull() ?: 0
-            val mi = hm.groups[2]?.value?.toIntOrNull() ?: 0
-            val cal = Calendar.getInstance().apply {
-                set(Calendar.HOUR_OF_DAY, ho.coerceIn(0, 23))
-                set(Calendar.MINUTE, mi.coerceIn(0, 59))
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-            }
-            val label = SimpleDateFormat("MM/dd HH:mm", Locale.KOREA).format(Date(cal.timeInMillis))
-            return cal.timeInMillis to label
-        }
-
+        // 연·월·일이 빠진 경우 임의 보정 없이 원문 라벨만 반환하고 timestamp는 알림 수신 시각 사용
         return null to clean
+    }
+
+    private fun modeKoreanName(code: String): String {
+        return when (code.trim().uppercase(Locale.KOREA)) {
+            "NONE" -> "사용 안 함"
+            "RECEIPT_TIME" -> "알림 수신 시각"
+            "FIXED" -> "고정"
+            "FIRST" -> "첫 번째 금액"
+            "LAST" -> "마지막 금액"
+            "ITEM_SUM" -> "세부품목 합산"
+            "ACCOUNT_SELECT" -> "등록 통장 선택"
+            "CARD_SELECT" -> "등록 카드 선택"
+            "AFTER" -> "~뒤"
+            "AFTER_LAST" -> "~뒤 (마지막 일치)"
+            "BEFORE" -> "~앞"
+            "BEFORE_LAST" -> "~앞 (마지막 일치)"
+            "BETWEEN" -> "~사이"
+            "BETWEEN_LAST" -> "~사이 (구간 내 마지막)"
+            "BETWEEN_INCLUDE_START" -> "~사이 (첫 글자 포함)"
+            "BETWEEN_INCLUDE_END" -> "~사이 (끝 문자 포함)"
+            "BETWEEN_INCLUDE_BOTH" -> "~사이 (둘 다 포함)"
+            else -> code
+        }
     }
 
     private fun guessMerchant(body: String, title: String, fallback: String): String {
