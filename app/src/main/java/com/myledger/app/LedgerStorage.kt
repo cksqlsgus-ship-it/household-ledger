@@ -16,6 +16,17 @@ data class AutoRule(
     val category: String
 )
 
+data class ExcludeRangeRule(
+    val mode: String,
+    val start: String,
+    val end: String
+)
+
+data class ExcludeRuleSet(
+    val words: List<String>,
+    val ranges: List<ExcludeRangeRule>
+)
+
 data class ParserTemplate(
     val id: String,
     val name: String,
@@ -27,38 +38,38 @@ data class ParserTemplate(
     val category: String,
     val isPendingPayment: Boolean = false,
     val multiItemEnabled: Boolean = true,
-    val multiItemBlockEnd: String = "판매자",
+    val multiItemBlockEnd: String = "",
     val excludeExtractedItems: Boolean = true,
     val extractionOrder: String = "ITEMS,ITEM_AMOUNT,ITEM_QUANTITY,AMOUNT,QUANTITY,TIME,TITLE,MERCHANT,FROM_ACCOUNT,PAYMENT_METHOD,TO_ACCOUNT",
-    val titleMode: String = "AUTO",
+    val titleMode: String = "NONE",
     val titleValue: String = "",
     val titleStart: String = "",
     val titleEnd: String = "",
-    val merchantMode: String = "AUTO",
+    val merchantMode: String = "NONE",
     val merchantValue: String = "",
     val merchantStart: String = "",
     val merchantEnd: String = "",
-    val fromAccountMode: String = "AUTO",
+    val fromAccountMode: String = "NONE",
     val fromAccountValue: String = "",
     val fromAccountStart: String = "",
     val fromAccountEnd: String = "",
-    val paymentMethodMode: String = "AUTO",
+    val paymentMethodMode: String = "NONE",
     val paymentMethodValue: String = "",
     val paymentMethodStart: String = "",
     val paymentMethodEnd: String = "",
-    val toAccountMode: String = "AUTO",
+    val toAccountMode: String = "NONE",
     val toAccountValue: String = "",
     val toAccountStart: String = "",
     val toAccountEnd: String = "",
-    val itemMode: String = "AUTO",
+    val itemMode: String = "NONE",
     val itemValue: String = "",
     val itemStart: String = "",
     val itemEnd: String = "",
-    val itemQuantityMode: String = "AUTO",
+    val itemQuantityMode: String = "NONE",
     val itemQuantityValue: String = "",
     val itemQuantityStart: String = "",
     val itemQuantityEnd: String = "",
-    val itemAmountMode: String = "AUTO",
+    val itemAmountMode: String = "FIRST",
     val itemAmountValue: String = "",
     val itemAmountStart: String = "",
     val itemAmountEnd: String = "",
@@ -66,11 +77,11 @@ data class ParserTemplate(
     val amountValue: String = "",
     val amountStart: String = "",
     val amountEnd: String = "",
-    val quantityMode: String = "AUTO",
+    val quantityMode: String = "NONE",
     val quantityValue: String = "",
     val quantityStart: String = "",
     val quantityEnd: String = "",
-    val timeMode: String = "AUTO",
+    val timeMode: String = "RECEIPT_TIME",
     val timeValue: String = "",
     val timeStart: String = "",
     val timeEnd: String = ""
@@ -175,6 +186,253 @@ object LedgerStorage {
         return true
     }
 
+    // ===== 구조화 키워드(OR 그룹 × AND 단어) 및 제외 단어·범위(띄어쓰기·쉼표 보존) 유틸 =====
+
+    fun parseKeywordGroups(raw: String): List<List<String>> {
+        if (raw.isEmpty()) return emptyList()
+        val trimmedStart = raw.trimStart()
+        if (trimmedStart.startsWith("[[")) {
+            try {
+                val outer = JSONArray(trimmedStart)
+                val result = mutableListOf<List<String>>()
+                for (i in 0 until outer.length()) {
+                    val inner = outer.optJSONArray(i) ?: continue
+                    val tokens = mutableListOf<String>()
+                    for (j in 0 until inner.length()) {
+                        val tok = inner.optString(j, "")
+                        if (tok.isNotEmpty()) tokens.add(tok)
+                    }
+                    if (tokens.isNotEmpty()) result.add(tokens)
+                }
+                return result
+            } catch (_: Exception) {
+            }
+        }
+        return raw.split("|", "\n")
+            .map { grp ->
+                grp.split(",")
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+            }
+            .filter { it.isNotEmpty() }
+    }
+
+    fun encodeKeywordGroups(groups: List<List<String>>): String {
+        val cleaned = groups
+            .map { grp -> grp.filter { it.isNotEmpty() } }
+            .filter { it.isNotEmpty() }
+        if (cleaned.isEmpty()) return ""
+        val outer = JSONArray()
+        for (grp in cleaned) {
+            val inner = JSONArray()
+            for (tok in grp) inner.put(tok)
+            outer.put(inner)
+        }
+        return outer.toString()
+    }
+
+    fun formatKeywordGroupsForDisplay(raw: String): String {
+        val groups = parseKeywordGroups(raw)
+        if (groups.isEmpty()) return ""
+        return groups.joinToString(" | ") { grp ->
+            grp.joinToString(" + ") { tok ->
+                if (tok == " ") "[띄어쓰기]" else tok
+            }
+        }
+    }
+
+    fun hasAnyKeyword(raw: String): Boolean = parseKeywordGroups(raw).isNotEmpty()
+
+    fun matchesKeywordGroups(haystackLower: String, rawExpression: String): Boolean {
+        val groups = parseKeywordGroups(rawExpression)
+        if (groups.isEmpty()) return false
+        return groups.any { groupTokens ->
+            groupTokens.all { tok -> matchesWildcardTokenRaw(haystackLower, tok) }
+        }
+    }
+
+    fun matchesWildcardTokenRaw(haystackLower: String, rawToken: String): Boolean {
+        if (rawToken.isEmpty()) return false
+        val token = rawToken.lowercase(Locale.KOREA)
+        if (!token.contains("*")) {
+            return haystackLower.contains(token)
+        }
+        val parts = token.split("*").filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return true
+        var pos = 0
+        for (part in parts) {
+            val found = haystackLower.indexOf(part, pos)
+            if (found < 0) return false
+            pos = found + part.length
+        }
+        return true
+    }
+
+    fun matchesWildcardToken(haystack: String, rawToken: String): Boolean {
+        val token = rawToken.trim().lowercase(Locale.KOREA)
+        if (token.isEmpty()) return false
+        return matchesWildcardTokenRaw(haystack, token)
+    }
+
+    fun parseExcludeRuleSet(raw: String): ExcludeRuleSet {
+        if (raw.isEmpty()) return ExcludeRuleSet(emptyList(), emptyList())
+        val trimmedStart = raw.trimStart()
+        if (trimmedStart.startsWith("{\"v\":2")) {
+            try {
+                val obj = JSONObject(trimmedStart)
+                val words = mutableListOf<String>()
+                val wArr = obj.optJSONArray("words")
+                if (wArr != null) {
+                    for (i in 0 until wArr.length()) {
+                        val w = wArr.optString(i, "")
+                        if (w.isNotEmpty()) words.add(w)
+                    }
+                }
+                val ranges = mutableListOf<ExcludeRangeRule>()
+                val rArr = obj.optJSONArray("ranges")
+                if (rArr != null) {
+                    for (i in 0 until rArr.length()) {
+                        val ro = rArr.optJSONObject(i) ?: continue
+                        val mode = ro.optString("m", "INC_B").ifBlank { "INC_B" }
+                        val s = ro.optString("s", "")
+                        val e = ro.optString("e", "")
+                        if (s.isNotEmpty() || e.isNotEmpty()) {
+                            ranges.add(ExcludeRangeRule(mode, s, e))
+                        }
+                    }
+                }
+                return ExcludeRuleSet(words, ranges)
+            } catch (_: Exception) {
+            }
+        }
+
+        // 기존 레거시 CSV / ~ 형식 호환
+        val words = mutableListOf<String>()
+        val ranges = mutableListOf<ExcludeRangeRule>()
+        for (tok in raw.split(",", "\n", "|").map { it.trim() }.filter { it.isNotEmpty() }) {
+            var mode = "INC_B"
+            var body = tok
+            when {
+                body.startsWith("[EX]") -> {
+                    mode = "EX"
+                    body = body.removePrefix("[EX]")
+                }
+                body.startsWith("[INC_S]") -> {
+                    mode = "INC_S"
+                    body = body.removePrefix("[INC_S]")
+                }
+                body.startsWith("[INC_E]") -> {
+                    mode = "INC_E"
+                    body = body.removePrefix("[INC_E]")
+                }
+                body.startsWith("[INC_B]") -> {
+                    mode = "INC_B"
+                    body = body.removePrefix("[INC_B]")
+                }
+            }
+            val tildeIdx = body.indexOf('~')
+            if (tildeIdx >= 0) {
+                val s = body.substring(0, tildeIdx).trim()
+                val e = body.substring(tildeIdx + 1).trim()
+                if (s.isNotEmpty() || e.isNotEmpty()) {
+                    ranges.add(ExcludeRangeRule(mode, s, e))
+                }
+            } else {
+                words.add(tok)
+            }
+        }
+        return ExcludeRuleSet(words, ranges)
+    }
+
+    fun encodeExcludeRuleSet(words: List<String>, ranges: List<ExcludeRangeRule>): String {
+        val cleanWords = words.filter { it.isNotEmpty() }
+        val cleanRanges = ranges.filter { it.start.isNotEmpty() && it.end.isNotEmpty() }
+        if (cleanWords.isEmpty() && cleanRanges.isEmpty()) return ""
+        val wArr = JSONArray()
+        for (w in cleanWords) wArr.put(w)
+        val rArr = JSONArray()
+        for (r in cleanRanges) {
+            rArr.put(
+                JSONObject().apply {
+                    put("m", r.mode.ifBlank { "INC_B" })
+                    put("s", r.start)
+                    put("e", r.end)
+                }
+            )
+        }
+        return JSONObject().apply {
+            put("v", 2)
+            put("words", wArr)
+            put("ranges", rArr)
+        }.toString()
+    }
+
+    fun formatExcludeRulesForDisplay(raw: String): String {
+        val set = parseExcludeRuleSet(raw)
+        val parts = mutableListOf<String>()
+        for (w in set.words) {
+            parts.add(if (w == " ") "[띄어쓰기]" else w)
+        }
+        for (r in set.ranges) {
+            val sDisp = if (r.start == " ") "[띄어쓰기]" else r.start
+            val eDisp = if (r.end == " ") "[띄어쓰기]" else r.end
+            parts.add("$sDisp~$eDisp")
+        }
+        return parts.joinToString(", ")
+    }
+
+    fun ensureSubItemsJson(
+        itemsJson: String,
+        fallbackName: String,
+        fallbackAmount: Long,
+        fallbackCategory: String
+    ): Pair<String, String> {
+        val normFallbackCat = NotificationParser.normalizeCategory(fallbackCategory)
+        val validArr = JSONArray()
+        val cats = mutableListOf<String>()
+
+        if (itemsJson.isNotBlank() && itemsJson != "[]") {
+            try {
+                val arr = JSONArray(itemsJson)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val name = obj.optString("name", "").trim()
+                    val qty = obj.optInt("qty", 1).coerceAtLeast(1)
+                    val amt = obj.optLong("amount", 0L).coerceAtLeast(0L)
+                    val cat = NotificationParser.normalizeCategory(obj.optString("category", normFallbackCat))
+                    if (name.isNotEmpty() || amt > 0L) {
+                        validArr.put(
+                            JSONObject().apply {
+                                put("name", name.ifEmpty { "품목 ${validArr.length() + 1}" })
+                                put("qty", qty)
+                                put("amount", amt)
+                                put("category", cat)
+                            }
+                        )
+                        if (!cats.contains(cat)) cats.add(cat)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        if (validArr.length() == 0) {
+            val singleName = fallbackName.trim().ifEmpty { "결제 내역" }
+            validArr.put(
+                JSONObject().apply {
+                    put("name", singleName)
+                    put("qty", 1)
+                    put("amount", fallbackAmount.coerceAtLeast(0L))
+                    put("category", normFallbackCat)
+                }
+            )
+            cats.add(normFallbackCat)
+        }
+
+        val derivedCat = if (cats.isEmpty()) normFallbackCat else cats.joinToString("·")
+        return validArr.toString() to derivedCat
+    }
+
     fun isDarkMode(context: Context): Boolean =
         prefs(context).getBoolean(KEY_DARK_MODE, true)
 
@@ -246,15 +504,11 @@ object LedgerStorage {
         return true
     }
 
+    // 앱 초기화 시 샘플 규칙 자동 생성 제거
     fun ensureDefaultRules(context: Context) {
         val raw = prefs(context).getString(KEY_AUTO_RULES, null)
         if (raw == null) {
-            val defaults = listOf(
-                AutoRule("default_ignore_ad", "", "광고", "ignore", "기타"),
-                AutoRule("default_transfer_lee", "이정현", "", "transfer", "고정 지출"),
-                AutoRule("default_pass_pay", "결제", "", "pass", "기타")
-            )
-            saveAutoRules(context, defaults)
+            saveAutoRules(context, emptyList())
         }
     }
 
@@ -266,11 +520,11 @@ object LedgerStorage {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val id = obj.optString("id", "").ifEmpty { "rule_$i" }
-                val kw = obj.optString("keyword", "").trim()
-                val ign = obj.optString("ignoreKeywords", "").trim()
+                val kw = obj.optString("keyword", "")
+                val ign = obj.optString("ignoreKeywords", "")
                 val action = obj.optString("action", "category")
                 val cat = obj.optString("category", "기타")
-                if (kw.isNotEmpty() || ign.isNotEmpty()) {
+                if (hasAnyKeyword(kw) || hasAnyKeyword(ign)) {
                     list.add(AutoRule(id, kw, ign, action, cat))
                 }
             }
@@ -308,8 +562,8 @@ object LedgerStorage {
             0,
             AutoRule(
                 id = "rule_${System.currentTimeMillis()}",
-                keyword = keyword.trim(),
-                ignoreKeywords = ignoreKeywords.trim(),
+                keyword = keyword,
+                ignoreKeywords = ignoreKeywords,
                 action = action,
                 category = category
             )
@@ -328,8 +582,8 @@ object LedgerStorage {
         val list = getAutoRules(context).map {
             if (it.id == id) {
                 it.copy(
-                    keyword = keyword.trim(),
-                    ignoreKeywords = ignoreKeywords.trim(),
+                    keyword = keyword,
+                    ignoreKeywords = ignoreKeywords,
                     action = action,
                     category = category
                 )
@@ -361,6 +615,24 @@ object LedgerStorage {
         return true
     }
 
+    private fun migrateLegacyTextMode(raw: String): String {
+        val m = raw.trim().uppercase(Locale.KOREA)
+        return if (m.isEmpty() || m == "AUTO") "NONE" else m
+    }
+
+    private fun migrateLegacyAmountMode(raw: String): String {
+        val m = raw.trim().uppercase(Locale.KOREA)
+        return if (m.isEmpty() || m == "AUTO") "FIRST" else m
+    }
+
+    private fun migrateLegacyTimeMode(raw: String): String {
+        val m = raw.trim().uppercase(Locale.KOREA)
+        return if (m.isEmpty() || m == "AUTO") "RECEIPT_TIME" else m
+    }
+
+    // ===== [LedgerStorage.kt 1/3 끝 · 바로 아래 새 줄에 2/3를 이어서 붙여넣으세요] =====
+    // ===== [LedgerStorage.kt 2/3 시작] =====
+
     fun getParserTemplates(context: Context): List<ParserTemplate> {
         val raw = prefs(context).getString(KEY_PARSER_TEMPLATES, "[]") ?: "[]"
         return try {
@@ -386,47 +658,47 @@ object LedgerStorage {
                             "extractionOrder",
                             "ITEMS,ITEM_AMOUNT,ITEM_QUANTITY,AMOUNT,QUANTITY,TIME,TITLE,MERCHANT,FROM_ACCOUNT,PAYMENT_METHOD,TO_ACCOUNT"
                         ),
-                        titleMode = obj.optString("titleMode", "AUTO"),
+                        titleMode = migrateLegacyTextMode(obj.optString("titleMode", "NONE")),
                         titleValue = obj.optString("titleValue", ""),
                         titleStart = obj.optString("titleStart", ""),
                         titleEnd = obj.optString("titleEnd", ""),
-                        merchantMode = obj.optString("merchantMode", "AUTO"),
+                        merchantMode = migrateLegacyTextMode(obj.optString("merchantMode", "NONE")),
                         merchantValue = obj.optString("merchantValue", ""),
                         merchantStart = obj.optString("merchantStart", ""),
                         merchantEnd = obj.optString("merchantEnd", ""),
-                        fromAccountMode = obj.optString("fromAccountMode", "AUTO"),
+                        fromAccountMode = migrateLegacyTextMode(obj.optString("fromAccountMode", "NONE")),
                         fromAccountValue = obj.optString("fromAccountValue", ""),
                         fromAccountStart = obj.optString("fromAccountStart", ""),
                         fromAccountEnd = obj.optString("fromAccountEnd", ""),
-                        paymentMethodMode = obj.optString("paymentMethodMode", "AUTO"),
+                        paymentMethodMode = migrateLegacyTextMode(obj.optString("paymentMethodMode", "NONE")),
                         paymentMethodValue = obj.optString("paymentMethodValue", ""),
                         paymentMethodStart = obj.optString("paymentMethodStart", ""),
                         paymentMethodEnd = obj.optString("paymentMethodEnd", ""),
-                        toAccountMode = obj.optString("toAccountMode", "AUTO"),
+                        toAccountMode = migrateLegacyTextMode(obj.optString("toAccountMode", "NONE")),
                         toAccountValue = obj.optString("toAccountValue", ""),
                         toAccountStart = obj.optString("toAccountStart", ""),
                         toAccountEnd = obj.optString("toAccountEnd", ""),
-                        itemMode = obj.optString("itemMode", "AUTO"),
+                        itemMode = migrateLegacyTextMode(obj.optString("itemMode", "NONE")),
                         itemValue = obj.optString("itemValue", ""),
                         itemStart = obj.optString("itemStart", ""),
                         itemEnd = obj.optString("itemEnd", ""),
-                        itemQuantityMode = obj.optString("itemQuantityMode", "AUTO"),
+                        itemQuantityMode = migrateLegacyTextMode(obj.optString("itemQuantityMode", "NONE")),
                         itemQuantityValue = obj.optString("itemQuantityValue", ""),
                         itemQuantityStart = obj.optString("itemQuantityStart", ""),
                         itemQuantityEnd = obj.optString("itemQuantityEnd", ""),
-                        itemAmountMode = obj.optString("itemAmountMode", "AUTO"),
+                        itemAmountMode = migrateLegacyAmountMode(obj.optString("itemAmountMode", "FIRST")),
                         itemAmountValue = obj.optString("itemAmountValue", ""),
                         itemAmountStart = obj.optString("itemAmountStart", ""),
                         itemAmountEnd = obj.optString("itemAmountEnd", ""),
-                        amountMode = obj.optString("amountMode", "FIRST"),
+                        amountMode = migrateLegacyAmountMode(obj.optString("amountMode", "FIRST")),
                         amountValue = obj.optString("amountValue", ""),
                         amountStart = obj.optString("amountStart", ""),
                         amountEnd = obj.optString("amountEnd", ""),
-                        quantityMode = obj.optString("quantityMode", "AUTO"),
+                        quantityMode = migrateLegacyTextMode(obj.optString("quantityMode", "NONE")),
                         quantityValue = obj.optString("quantityValue", ""),
                         quantityStart = obj.optString("quantityStart", ""),
                         quantityEnd = obj.optString("quantityEnd", ""),
-                        timeMode = obj.optString("timeMode", "AUTO"),
+                        timeMode = migrateLegacyTimeMode(obj.optString("timeMode", "RECEIPT_TIME")),
                         timeValue = obj.optString("timeValue", ""),
                         timeStart = obj.optString("timeStart", ""),
                         timeEnd = obj.optString("timeEnd", "")
@@ -962,23 +1234,6 @@ object LedgerStorage {
         return true
     }
 
-    fun matchesWildcardToken(haystack: String, rawToken: String): Boolean {
-        val token = rawToken.trim().lowercase(Locale.KOREA)
-        if (token.isEmpty()) return false
-        if (!token.contains("*")) {
-            return haystack.contains(token)
-        }
-        val parts = token.split("*").filter { it.isNotEmpty() }
-        if (parts.isEmpty()) return true
-        var pos = 0
-        for (part in parts) {
-            val found = haystack.indexOf(part, pos)
-            if (found < 0) return false
-            pos = found + part.length
-        }
-        return true
-    }
-
     fun calculateAccountSummary(context: Context, account: AccountItem): AccountFlowSummary {
         val kwList = (account.keywords + "," + account.name + "," + account.institution)
             .split(",", "\n", "|")
@@ -1055,17 +1310,15 @@ object LedgerStorage {
         )
     }
 
+    // ===== [LedgerStorage.kt 2/3 끝 · 바로 아래 새 줄에 3/3을 이어서 붙여넣으세요] =====
+    // ===== [LedgerStorage.kt 3/3 시작 · 마지막 조각] =====
+
+    // 앱 초기화 시 기본 고정비 자동 생성 제거
     fun getFixedExpenses(context: Context): List<FixedExpenseItem> {
         val raw = prefs(context).getString(KEY_FIXED_EXPENSES, null)
         if (raw == null) {
-            val defaults = listOf(
-                FixedExpenseItem("fe_1", "관리비", 20, 25, 130000L, "관리비", "exp", "고정 지출"),
-                FixedExpenseItem("fe_2", "유튜브", 1, 5, 14900L, "유튜브", "exp", "구독/통신"),
-                FixedExpenseItem("fe_3", "월세", 25, 25, 650000L, "월세", "exp", "고정 지출"),
-                FixedExpenseItem("fe_4", "통신비", 15, 20, 55000L, "통신비", "exp", "구독/통신")
-            )
-            saveFixedExpenses(context, defaults)
-            return defaults
+            saveFixedExpenses(context, emptyList())
+            return emptyList()
         }
         return try {
             val arr = JSONArray(raw)
@@ -1138,12 +1391,12 @@ object LedgerStorage {
             item.copy(
                 id = newId,
                 title = cleanTitle,
-                keyword = item.keyword.trim().ifEmpty { cleanTitle },
+                keyword = if (hasAnyKeyword(item.keyword)) item.keyword else encodeKeywordGroups(listOf(listOf(cleanTitle))),
                 category = item.category.trim().ifEmpty { defaultCat },
                 merchant = item.merchant.trim(),
                 fromAccount = item.fromAccount.trim(),
                 toAccount = item.toAccount.trim(),
-                excludeWords = item.excludeWords.trim()
+                excludeWords = item.excludeWords
             )
         )
         saveFixedExpenses(context, list)
@@ -1165,7 +1418,7 @@ object LedgerStorage {
                 startDay = startDay,
                 endDay = endDay,
                 amount = amount,
-                keyword = keyword.trim().ifEmpty { title.trim() }
+                keyword = keyword.ifBlank { title.trim() }
             )
         )
     }
@@ -1177,12 +1430,12 @@ object LedgerStorage {
             if (it.id == item.id) {
                 item.copy(
                     title = cleanTitle,
-                    keyword = item.keyword.trim().ifEmpty { cleanTitle },
+                    keyword = if (hasAnyKeyword(item.keyword)) item.keyword else encodeKeywordGroups(listOf(listOf(cleanTitle))),
                     category = item.category.trim().ifEmpty { defaultCat },
                     merchant = item.merchant.trim(),
                     fromAccount = item.fromAccount.trim(),
                     toAccount = item.toAccount.trim(),
-                    excludeWords = item.excludeWords.trim()
+                    excludeWords = item.excludeWords
                 )
             } else {
                 it
@@ -1207,7 +1460,7 @@ object LedgerStorage {
                     startDay = startDay,
                     endDay = endDay,
                     amount = amount,
-                    keyword = keyword.trim().ifEmpty { title.trim() }
+                    keyword = keyword.ifBlank { title.trim() }
                 )
             } else {
                 it
@@ -1373,40 +1626,39 @@ object LedgerStorage {
         val dateStr = SimpleDateFormat("MM/dd HH:mm", Locale.KOREA).format(Date(ts))
         val records = getRecords(context)
 
-        for (i in 0 until records.length()) {
-            val existing = records.optJSONObject(i) ?: continue
-            val exTs = existing.optLong("timestamp", 0L)
-            val exAmt = existing.optLong("amount", 0L)
-            val exType = existing.optString("type", "exp")
-            val exMerchant = existing.optString("merchant", existing.optString("desc", "")).trim()
-            val exTitle = existing.optString("title", "").trim()
+        // 이체(trn)는 중복 차단 제거 · 일반 지출·수입만 60초 중복 방지 유지
+        if (type != "trn") {
+            for (i in 0 until records.length()) {
+                val existing = records.optJSONObject(i) ?: continue
+                val exTs = existing.optLong("timestamp", 0L)
+                val exAmt = existing.optLong("amount", 0L)
+                val exType = existing.optString("type", "exp")
+                val exMerchant = existing.optString("merchant", existing.optString("desc", "")).trim()
 
-            if (exAmt == amount &&
-                exType == type &&
-                exMerchant == merchant.trim() &&
-                exTs > 0L &&
-                kotlin.math.abs(ts - exTs) <= 60_000L
-            ) {
-                return
-            }
-
-            if (type == "trn" &&
-                exType == "trn" &&
-                exAmt == amount &&
-                title.trim().isNotEmpty() &&
-                exTitle == title.trim() &&
-                exTs > 0L &&
-                kotlin.math.abs(ts - exTs) <= 3_600_000L
-            ) {
-                return
+                if (exAmt == amount &&
+                    exType == type &&
+                    exMerchant == merchant.trim() &&
+                    exTs > 0L &&
+                    kotlin.math.abs(ts - exTs) <= 60_000L
+                ) {
+                    return
+                }
             }
         }
+
+        val fallbackItemName = title.trim().ifEmpty { merchant.trim().ifEmpty { resolvedTplName.ifEmpty { "결제 내역" } } }
+        val (normalizedItemsJson, derivedCat) = ensureSubItemsJson(
+            itemsJson = itemsJson,
+            fallbackName = fallbackItemName,
+            fallbackAmount = amount,
+            fallbackCategory = category
+        )
 
         val uniqueId = "${ts}_${records.length()}_${(Math.random() * 1000).toInt()}"
         val newObj = JSONObject().apply {
             put("id", uniqueId)
             put("type", type)
-            put("category", category)
+            put("category", derivedCat)
             put("title", title)
             put("merchant", merchant)
             put("desc", merchant)
@@ -1418,7 +1670,7 @@ object LedgerStorage {
             put("quantity", quantity)
             put("amount", amount)
             put("raw", raw)
-            put("itemsJson", itemsJson)
+            put("itemsJson", normalizedItemsJson)
             put("imagePath", imagePath)
             put("date", dateStr)
             put("timestamp", ts)
@@ -1452,13 +1704,21 @@ object LedgerStorage {
         title: String = "",
         paymentMethod: String = "",
         isPending: Boolean = false,
-        cardSettled: Boolean = false
+        cardSettled: Boolean = false,
+        itemsJson: String = "[]"
     ) {
         val records = getRecords(context)
+        val fallbackItemName = title.trim().ifEmpty { merchant.trim().ifEmpty { "결제 내역" } }
+        val (normalizedItemsJson, derivedCat) = ensureSubItemsJson(
+            itemsJson = itemsJson,
+            fallbackName = fallbackItemName,
+            fallbackAmount = amount,
+            fallbackCategory = category
+        )
         val newObj = JSONObject().apply {
             put("id", "${timestamp}_${records.length()}_${(Math.random() * 1000).toInt()}")
             put("type", type)
-            put("category", category)
+            put("category", derivedCat)
             put("title", title)
             put("merchant", merchant)
             put("desc", merchant)
@@ -1470,7 +1730,7 @@ object LedgerStorage {
             put("quantity", quantity)
             put("amount", amount)
             put("raw", "")
-            put("itemsJson", "[]")
+            put("itemsJson", normalizedItemsJson)
             put("imagePath", "")
             put("date", dateStr)
             put("timestamp", timestamp)
@@ -1515,8 +1775,18 @@ object LedgerStorage {
         for (i in 0 until records.length()) {
             val obj = records.getJSONObject(i)
             if (obj.optString("id") == id) {
+                val effectiveTitle = title ?: obj.optString("title", "")
+                val rawItemsJson = itemsJson ?: obj.optString("itemsJson", "[]")
+                val fallbackName = effectiveTitle.trim().ifEmpty { merchant.trim().ifEmpty { "결제 내역" } }
+                val (normalizedItemsJson, derivedCat) = ensureSubItemsJson(
+                    itemsJson = rawItemsJson,
+                    fallbackName = fallbackName,
+                    fallbackAmount = amount,
+                    fallbackCategory = category
+                )
+
                 obj.put("type", type)
-                obj.put("category", category)
+                obj.put("category", derivedCat)
                 if (title != null) obj.put("title", title)
                 obj.put("merchant", merchant)
                 obj.put("desc", merchant)
@@ -1530,7 +1800,7 @@ object LedgerStorage {
                 obj.put("imagePath", imagePath)
                 if (dateStr != null) obj.put("date", dateStr)
                 if (timestamp != null) obj.put("timestamp", timestamp)
-                if (itemsJson != null) obj.put("itemsJson", itemsJson)
+                obj.put("itemsJson", normalizedItemsJson)
                 if (isPending != null) obj.put("isPending", isPending)
                 if (cardSettled != null) obj.put("cardSettled", cardSettled)
                 if (matchedTemplateId != null) obj.put("matchedTemplateId", matchedTemplateId.trim())
