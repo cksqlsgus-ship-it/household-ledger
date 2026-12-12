@@ -11,10 +11,7 @@ data class FixedRuleMeta(
     val cycle: String = "MONTHLY",
     val payMonth: Int = 1,
     val payHour: Int = 9,
-    val payMinute: Int = 0,
-    val preBillKeyword: String = "",
-    val expectedAmount: Long = 0L,
-    val expectedYm: String = ""
+    val payMinute: Int = 0
 )
 
 object FixedRuleMetaStore {
@@ -50,10 +47,7 @@ object FixedRuleMetaStore {
             cycle = obj.optString("cycle", "MONTHLY").ifBlank { "MONTHLY" },
             payMonth = obj.optInt("payMonth", 1).coerceIn(1, 12),
             payHour = obj.optInt("payHour", 9).coerceIn(0, 23),
-            payMinute = obj.optInt("payMinute", 0).coerceIn(0, 59),
-            preBillKeyword = obj.optString("preBillKeyword", ""),
-            expectedAmount = obj.optLong("expectedAmount", 0L).coerceAtLeast(0L),
-            expectedYm = obj.optString("expectedYm", "")
+            payMinute = obj.optInt("payMinute", 0).coerceIn(0, 59)
         )
     }
 
@@ -67,9 +61,6 @@ object FixedRuleMetaStore {
             put("payMonth", meta.payMonth.coerceIn(1, 12))
             put("payHour", meta.payHour.coerceIn(0, 23))
             put("payMinute", meta.payMinute.coerceIn(0, 59))
-            put("preBillKeyword", meta.preBillKeyword.trim())
-            put("expectedAmount", meta.expectedAmount.coerceAtLeast(0L))
-            put("expectedYm", meta.expectedYm.trim())
         }
         root.put(key, obj)
         saveRoot(context, root)
