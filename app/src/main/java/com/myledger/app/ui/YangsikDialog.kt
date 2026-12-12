@@ -1,4 +1,3 @@
-// ===== [양식 규칙 추가 / 수정 창] =====
 package com.myledger.app
 
 import android.app.Activity
@@ -52,6 +51,16 @@ object YangsikDialog {
         val modeSpinner: Spinner,
         val startEdit: EditText,
         val endEdit: EditText
+    )
+
+    data class KeywordGroupsController(
+        val encode: () -> String,
+        val hasAny: () -> Boolean
+    )
+
+    data class ExcludeRulesController(
+        val encode: () -> String,
+        val validateIncompleteRange: () -> String?
     )
 
     private val excludeRangeModeOptions = listOf(
@@ -138,8 +147,493 @@ object YangsikDialog {
         }
     }
 
+    // ===== 공용 UI 빌더: (+ 단어 추가[모두 포함] / + 그룹 추가[또는]) · 쉼표/띄어쓰기 보존 =====
+    fun buildKeywordGroupsEditor(
+        context: Context,
+        isDark: Boolean,
+        parent: LinearLayout,
+        title: String,
+        groupPrefix: String,
+        initialRaw: String,
+        wordHint: String,
+        titleColor: Int? = null
+    ): KeywordGroupsController {
+        val labelColor = if (isDark) Color.parseColor("#F5F5F7") else Color.parseColor("#111827")
+        val secColor = titleColor ?: if (isDark) Color.parseColor("#98989D") else Color.parseColor("#6B7280")
+        val subCardBg = if (isDark) Color.parseColor("#1B1B1E") else Color.WHITE
+
+        val groups: MutableList<MutableList<String>> = LedgerStorage.parseKeywordGroups(initialRaw)
+            .map { it.toMutableList() }
+            .toMutableList()
+        if (groups.isEmpty()) {
+            groups.add(mutableListOf(""))
+        }
+
+        val editMatrix = mutableListOf<MutableList<EditText>>()
+
+        val headerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = context.dp(8)
+                bottomMargin = context.dp(4)
+            }
+        }
+        headerRow.addView(TextView(context).apply {
+            text = title
+            textSize = context.sp(11.5f)
+            setTextColor(secColor)
+            setTypeface(null, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = context.dp(6)
+            }
+        })
+
+        val groupsHost = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        fun syncEdits() {
+            for (gIdx in groups.indices) {
+                if (gIdx < editMatrix.size) {
+                    val rowEdits = editMatrix[gIdx]
+                    for (wIdx in groups[gIdx].indices) {
+                        if (wIdx < rowEdits.size) {
+                            // 쉼표 및 띄어쓰기 그대로 보존 (.trim() 미사용)
+                            groups[gIdx][wIdx] = rowEdits[wIdx].text.toString()
+                        }
+                    }
+                }
+            }
+        }
+
+        fun rebuild() {
+            groupsHost.removeAllViews()
+            editMatrix.clear()
+
+            groups.forEachIndexed { gIdx, words ->
+                val gCard = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = context.roundBg(subCardBg, 10)
+                    setPadding(context.dp(8), context.dp(8), context.dp(8), context.dp(8))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = context.dp(6) }
+                }
+
+                val topBar = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = context.dp(4) }
+                }
+                topBar.addView(TextView(context).apply {
+                    text = "$groupPrefix ${gIdx + 1} (아래 단어 모두 포함)"
+                    textSize = context.sp(11f)
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(labelColor)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                if (groups.size > 1) {
+                    topBar.addView(TextView(context).apply {
+                        text = "그룹 삭제"
+                        textSize = context.sp(11f)
+                        setTypeface(null, Typeface.BOLD)
+                        setTextColor(Color.parseColor("#E56B6F"))
+                        setPadding(context.dp(8), context.dp(2), context.dp(2), context.dp(2))
+                        setOnClickListener {
+                            syncEdits()
+                            groups.removeAt(gIdx)
+                            rebuild()
+                        }
+                    })
+                }
+                gCard.addView(topBar)
+
+                val rowEdits = mutableListOf<EditText>()
+                words.forEachIndexed { wIdx, wordVal ->
+                    val wRow = LinearLayout(context).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = context.dp(5) }
+                    }
+                    val edit = EditText(context).apply {
+                        setText(wordVal)
+                        hint = if (wIdx == 0) wordHint else "함께 있어야 할 단어 (쉼표·띄어쓰기 그대로 인식)"
+                        textSize = context.sp(13.5f)
+                        isSingleLine = true
+                        styleDialogEditText(context, this, isDark)
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    }
+                    wRow.addView(edit)
+                    if (words.size > 1) {
+                        wRow.addView(TextView(context).apply {
+                            text = "✕"
+                            textSize = context.sp(13f)
+                            setTypeface(null, Typeface.BOLD)
+                            setTextColor(Color.parseColor("#E56B6F"))
+                            setPadding(context.dp(10), context.dp(6), context.dp(4), context.dp(6))
+                            setOnClickListener {
+                                syncEdits()
+                                groups[gIdx].removeAt(wIdx)
+                                rebuild()
+                            }
+                        })
+                    }
+                    gCard.addView(wRow)
+                    rowEdits.add(edit)
+                }
+
+                val addWordBtn = makePillButton(context, isDark, "+ 단어 추가 (모두 포함)") {
+                    syncEdits()
+                    groups[gIdx].add("")
+                    rebuild()
+                }.apply {
+                    textSize = context.sp(11f)
+                    setPadding(context.dp(10), context.dp(5), context.dp(10), context.dp(5))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = context.dp(2) }
+                }
+                gCard.addView(addWordBtn)
+
+                groupsHost.addView(gCard)
+                editMatrix.add(rowEdits)
+            }
+        }
+
+        headerRow.addView(makePillButton(context, isDark, "+ 그룹 추가 (또는)", isActive = true) {
+            syncEdits()
+            groups.add(mutableListOf(""))
+            rebuild()
+        }.apply {
+            textSize = context.sp(11f)
+            setPadding(context.dp(10), context.dp(5), context.dp(10), context.dp(5))
+        })
+
+        parent.addView(headerRow)
+        parent.addView(groupsHost)
+        rebuild()
+
+        return KeywordGroupsController(
+            encode = {
+                syncEdits()
+                LedgerStorage.encodeKeywordGroups(groups)
+            },
+            hasAny = {
+                syncEdits()
+                groups.any { grp -> grp.any { it.isNotEmpty() } }
+            }
+        )
+    }
+
+    // ===== 공용 UI 빌더: (+ 제외 단어 추가 / + 제외 범위 추가[시작~끝]) · 쉼표/띄어쓰기 보존 =====
+    fun buildExcludeRuleSetEditor(
+        context: Context,
+        isDark: Boolean,
+        parent: LinearLayout,
+        wordsTitle: String,
+        rangesTitle: String,
+        sectionLabelForError: String,
+        initialRaw: String,
+        wordHint: String
+    ): ExcludeRulesController {
+        val labelColor = if (isDark) Color.parseColor("#F5F5F7") else Color.parseColor("#111827")
+        val secColor = if (isDark) Color.parseColor("#98989D") else Color.parseColor("#6B7280")
+        val subCardBg = if (isDark) Color.parseColor("#1B1B1E") else Color.WHITE
+
+        val parsed = LedgerStorage.parseExcludeRuleSet(initialRaw)
+        val wordList = parsed.words.toMutableList()
+        if (wordList.isEmpty()) wordList.add("")
+
+        val rangeList = parsed.ranges.map { ExcludeRangeDraft(it.mode, it.start, it.end) }.toMutableList()
+        if (rangeList.isEmpty()) rangeList.add(ExcludeRangeDraft("INC_B", "", ""))
+
+        val wordEdits = mutableListOf<EditText>()
+        val rangeInputs = mutableListOf<RangeRowInputs>()
+
+        // 1) 단일 제외 단어 목록
+        val wHeaderRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = context.dp(6)
+                bottomMargin = context.dp(4)
+            }
+        }
+        wHeaderRow.addView(TextView(context).apply {
+            text = wordsTitle
+            textSize = context.sp(11.5f)
+            setTextColor(secColor)
+            setTypeface(null, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = context.dp(6)
+            }
+        })
+
+        val wordsHost = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        fun syncWords() {
+            for (i in wordList.indices) {
+                if (i < wordEdits.size) {
+                    wordList[i] = wordEdits[i].text.toString()
+                }
+            }
+        }
+
+        fun rebuildWords() {
+            wordsHost.removeAllViews()
+            wordEdits.clear()
+            wordList.forEachIndexed { idx, wVal ->
+                val row = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = context.dp(5) }
+                }
+                val edit = EditText(context).apply {
+                    setText(wVal)
+                    hint = if (idx == 0) wordHint else "제외할 단어 (쉼표·띄어쓰기 그대로 인식)"
+                    textSize = context.sp(13.5f)
+                    isSingleLine = true
+                    styleDialogEditText(context, this, isDark)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                row.addView(edit)
+                if (wordList.size > 1) {
+                    row.addView(TextView(context).apply {
+                        text = "✕"
+                        textSize = context.sp(13f)
+                        setTypeface(null, Typeface.BOLD)
+                        setTextColor(Color.parseColor("#E56B6F"))
+                        setPadding(context.dp(10), context.dp(6), context.dp(4), context.dp(6))
+                        setOnClickListener {
+                            syncWords()
+                            wordList.removeAt(idx)
+                            rebuildWords()
+                        }
+                    })
+                }
+                wordsHost.addView(row)
+                wordEdits.add(edit)
+            }
+        }
+
+        wHeaderRow.addView(makePillButton(context, isDark, "+ 단어 추가", isActive = true) {
+            syncWords()
+            wordList.add("")
+            rebuildWords()
+        }.apply {
+            textSize = context.sp(11f)
+            setPadding(context.dp(10), context.dp(5), context.dp(10), context.dp(5))
+        })
+
+        parent.addView(wHeaderRow)
+        parent.addView(wordsHost)
+        rebuildWords()
+
+        // 2) 시작~끝 제외 범위 목록
+        val rHeaderRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = context.dp(10)
+                bottomMargin = context.dp(4)
+            }
+        }
+        rHeaderRow.addView(TextView(context).apply {
+            text = rangesTitle
+            textSize = context.sp(11.5f)
+            setTextColor(secColor)
+            setTypeface(null, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = context.dp(6)
+            }
+        })
+
+        val rangesHost = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        fun syncRanges() {
+            for (i in rangeList.indices) {
+                if (i < rangeInputs.size) {
+                    val pos = rangeInputs[i].modeSpinner.selectedItemPosition
+                    rangeList[i].mode = excludeRangeModeOptions.getOrElse(pos) { excludeRangeModeOptions.first() }.code
+                    // 띄어쓰기 구분자 보존 (.trim() 미사용)
+                    rangeList[i].start = rangeInputs[i].startEdit.text.toString()
+                    rangeList[i].end = rangeInputs[i].endEdit.text.toString()
+                }
+            }
+        }
+
+        fun rebuildRanges() {
+            rangesHost.removeAllViews()
+            rangeInputs.clear()
+            rangeList.forEachIndexed { idx, draft ->
+                val rCard = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = context.roundBg(subCardBg, 10)
+                    setPadding(context.dp(8), context.dp(8), context.dp(8), context.dp(8))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = context.dp(6) }
+                }
+
+                val topBar = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = context.dp(4) }
+                }
+                topBar.addView(TextView(context).apply {
+                    text = "제외 범위 ${idx + 1} (시작·끝 모두 입력 · 띄어쓰기 가능)"
+                    textSize = context.sp(11f)
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(labelColor)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                if (rangeList.size > 1) {
+                    topBar.addView(TextView(context).apply {
+                        text = "삭제"
+                        textSize = context.sp(11f)
+                        setTypeface(null, Typeface.BOLD)
+                        setTextColor(Color.parseColor("#E56B6F"))
+                        setPadding(context.dp(8), context.dp(2), context.dp(2), context.dp(2))
+                        setOnClickListener {
+                            syncRanges()
+                            rangeList.removeAt(idx)
+                            rebuildRanges()
+                        }
+                    })
+                }
+                rCard.addView(topBar)
+
+                val modeIdx = findModeIndex(excludeRangeModeOptions, draft.mode)
+                val modeSpinner = makeThemedSpinner(
+                    context,
+                    isDark,
+                    excludeRangeModeOptions.map { it.koreanLabel },
+                    modeIdx
+                ).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = context.dp(6) }
+                }
+                rCard.addView(modeSpinner)
+
+                val rangeRow = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val exStartEdit = EditText(context).apply {
+                    setText(draft.start)
+                    hint = "시작 글자"
+                    textSize = context.sp(13f)
+                    isSingleLine = true
+                    styleDialogEditText(context, this, isDark)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        rightMargin = context.dp(4)
+                    }
+                }
+                val exEndEdit = EditText(context).apply {
+                    setText(draft.end)
+                    hint = "끝 글자"
+                    textSize = context.sp(13f)
+                    isSingleLine = true
+                    styleDialogEditText(context, this, isDark)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        leftMargin = context.dp(4)
+                    }
+                }
+                rangeRow.addView(exStartEdit)
+                rangeRow.addView(exEndEdit)
+                rCard.addView(rangeRow)
+
+                rangesHost.addView(rCard)
+                rangeInputs.add(RangeRowInputs(modeSpinner, exStartEdit, exEndEdit))
+            }
+        }
+
+        rHeaderRow.addView(makePillButton(context, isDark, "+ 범위 추가", isActive = true) {
+            syncRanges()
+            rangeList.add(ExcludeRangeDraft("INC_B", "", ""))
+            rebuildRanges()
+        }.apply {
+            textSize = context.sp(11f)
+            setPadding(context.dp(10), context.dp(5), context.dp(10), context.dp(5))
+        })
+
+        parent.addView(rHeaderRow)
+        parent.addView(rangesHost)
+        rebuildRanges()
+
+        return ExcludeRulesController(
+            encode = {
+                syncWords()
+                syncRanges()
+                LedgerStorage.encodeExcludeRuleSet(
+                    words = wordList.filter { it.isNotEmpty() },
+                    ranges = rangeList
+                        .filter { it.start.isNotEmpty() && it.end.isNotEmpty() }
+                        .map { ExcludeRangeRule(it.mode, it.start, it.end) }
+                )
+            },
+            validateIncompleteRange = {
+                syncRanges()
+                var err: String? = null
+                for ((idx, r) in rangeList.withIndex()) {
+                    val hasStart = r.start.isNotEmpty()
+                    val hasEnd = r.end.isNotEmpty()
+                    if (hasStart != hasEnd) {
+                        val missingSide = if (!hasStart) "시작 글자" else "끝 글자"
+                        err = "[$sectionLabelForError] 제외 범위 ${idx + 1}의 ${missingSide} 빈칸을 채워주세요."
+                        break
+                    }
+                }
+                err
+            }
+        )
+    }
+
+    // ===== [YangsikDialog.kt 1/3 끝 · 바로 아래 새 줄에 2/3를 이어서 붙여넣으세요] =====
+    // ===== [YangsikDialog.kt 2/3 시작] =====
+
     private fun findModeIndex(options: List<ModeOption>, code: String): Int {
-        val normalized = code.trim().uppercase(Locale.KOREA)
+        val raw = code.trim().uppercase(Locale.KOREA)
+        val normalized = if (raw == "AUTO") {
+            when {
+                options.any { it.code == "NONE" } -> "NONE"
+                options.any { it.code == "RECEIPT_TIME" } -> "RECEIPT_TIME"
+                else -> "FIRST"
+            }
+        } else {
+            raw
+        }
         val idx = options.indexOfFirst { it.code == normalized }
         return if (idx >= 0) idx else 0
     }
@@ -149,6 +643,7 @@ object YangsikDialog {
         return inputs.options.getOrElse(pos) { inputs.options.first() }.code
     }
 
+    // 띄어쓰기 구분자 보존: FIXED/SELECT가 아닌 기준 문자는 trim하지 않음
     private fun getResolvedFieldValue(inputs: FieldExtractorInputs): String {
         val mode = getSelectedModeCode(inputs)
         if (inputs.selectModeCode.isNotEmpty() && mode == inputs.selectModeCode) {
@@ -156,7 +651,8 @@ object YangsikDialog {
             val pos = spn.selectedItemPosition
             return inputs.entityIds.getOrElse(pos) { "" }
         }
-        return inputs.valueEdit.text.toString().trim()
+        val raw = inputs.valueEdit.text.toString()
+        return if (mode == "FIXED") raw.trim() else raw
     }
 
     private fun normalizeExtractionOrderCodes(rawOrder: String): List<String> {
@@ -209,106 +705,14 @@ object YangsikDialog {
             .distinct()
     }
 
-    private fun extractIncludeWordGroups(rawInclude: String): MutableList<String> {
-        val groups = rawInclude.split("|", "\n")
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .toMutableList()
-        if (groups.isEmpty()) {
-            groups.add("")
-        }
-        return groups
-    }
-
-    private fun mergeIncludeWordGroups(groups: List<String>): String {
-        return groups
-            .map { group ->
-                group.split(",")
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                    .joinToString(", ")
-            }
-            .filter { it.isNotEmpty() }
-            .joinToString(" | ")
-    }
-
-    private fun mergeExcludeWordsWithRanges(baseWords: String, ranges: List<ExcludeRangeDraft>): String {
-        val parts = baseWords.split(",", "\n", "|")
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .filterNot { it.contains("~") }
-            .toMutableList()
-
-        for (r in ranges) {
-            val s = r.start.trim()
-            val e = r.end.trim()
-            if (s.isNotEmpty() || e.isNotEmpty()) {
-                val prefix = when (r.mode) {
-                    "EX" -> "[EX]"
-                    "INC_S" -> "[INC_S]"
-                    "INC_E" -> "[INC_E]"
-                    else -> ""
-                }
-                parts.add("$prefix$s~$e")
-            }
-        }
-        return parts.joinToString(", ")
-    }
-
-    private fun extractRangesFromExcludeWords(rawExclude: String): MutableList<ExcludeRangeDraft> {
-        val result = mutableListOf<ExcludeRangeDraft>()
-        for (tok in rawExclude.split(",", "\n", "|").map { it.trim() }.filter { it.isNotEmpty() }) {
-            var mode = "INC_B"
-            var body = tok
-            when {
-                body.startsWith("[EX]") -> {
-                    mode = "EX"
-                    body = body.removePrefix("[EX]")
-                }
-                body.startsWith("[INC_S]") -> {
-                    mode = "INC_S"
-                    body = body.removePrefix("[INC_S]")
-                }
-                body.startsWith("[INC_E]") -> {
-                    mode = "INC_E"
-                    body = body.removePrefix("[INC_E]")
-                }
-                body.startsWith("[INC_B]") -> {
-                    mode = "INC_B"
-                    body = body.removePrefix("[INC_B]")
-                }
-            }
-            val idx = body.indexOf('~')
-            if (idx >= 0) {
-                val s = body.substring(0, idx).trim()
-                val e = body.substring(idx + 1).trim()
-                if (s.isNotEmpty() || e.isNotEmpty()) {
-                    result.add(ExcludeRangeDraft(mode, s, e))
-                }
-            }
-        }
-        if (result.isEmpty()) {
-            result.add(ExcludeRangeDraft("INC_B", "", ""))
-        }
-        return result
-    }
-
-    private fun formatExcludeWordsWithoutRange(rawExclude: String): String {
-        return rawExclude.split(",", "\n", "|")
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .filterNot { it.contains("~") }
-            .joinToString(", ")
-    }
-
     private fun formatSeparateSubItemsPreview(itemsJson: String, nf: NumberFormat): String {
         return try {
             val arr = JSONArray(itemsJson)
-            if (arr.length() == 0) return "(없음)"
+            if (arr.length() == 0) return "(없음 · 저장 시 단일 품목 1건으로 자동 저장)"
             val blocks = mutableListOf<String>()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                val name = obj.optString("name", "").trim().ifEmpty { "품목 ${i + 1}" }
+                val name = obj.optString("name", "").trim().ifEmpty { "(이름 없음)" }
                 val qty = obj.optInt("qty", 1).coerceAtLeast(1)
                 val cat = obj.optString("category", "기타").ifBlank { "기타" }
                 val amt = obj.optLong("amount", 0L)
@@ -327,12 +731,12 @@ object YangsikDialog {
         val labelColor = if (isDark) Color.parseColor("#F5F5F7") else Color.parseColor("#111827")
         val secColor = if (isDark) Color.parseColor("#98989D") else Color.parseColor("#6B7280")
         val sectionBg = if (isDark) Color.parseColor("#232326") else Color.parseColor("#F3F4F6")
-        val subCardBg = if (isDark) Color.parseColor("#1B1B1E") else Color.WHITE
         val previewBoxBg = if (isDark) Color.parseColor("#171719") else Color.WHITE
         val sidebarBg = if (isDark) Color.parseColor("#161618") else Color.parseColor("#ECECEF")
 
         val accounts = LedgerStorage.getAccounts(activity)
         val cards = LedgerStorage.getCards(activity)
+        val orderedCats = LedgerStorage.getCategories(activity)
 
         val metrics = activity.resources.displayMetrics
         val widthDp = (metrics.widthPixels / metrics.density).toInt()
@@ -452,263 +856,23 @@ object YangsikDialog {
             return edit
         }
 
-        fun buildMultiRangeSection(
-            parent: LinearLayout,
-            sectionTitle: String,
-            itemPrefix: String,
-            ranges: MutableList<ExcludeRangeDraft>
-        ): () -> Unit {
-            val headerRow = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    topMargin = activity.dp(8)
-                    bottomMargin = activity.dp(4)
-                }
-            }
-            headerRow.addView(TextView(activity).apply {
-                text = sectionTitle
-                textSize = activity.sp(11.5f)
-                setTextColor(secColor)
-                setTypeface(null, Typeface.BOLD)
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            })
-
-            val rowsHost = LinearLayout(activity).apply {
-                orientation = LinearLayout.VERTICAL
-            }
-            val inputRows = mutableListOf<RangeRowInputs>()
-
-            fun syncDrafts() {
-                for (i in ranges.indices) {
-                    if (i < inputRows.size) {
-                        val pos = inputRows[i].modeSpinner.selectedItemPosition
-                        ranges[i].mode = excludeRangeModeOptions.getOrElse(pos) { excludeRangeModeOptions.first() }.code
-                        ranges[i].start = inputRows[i].startEdit.text.toString()
-                        ranges[i].end = inputRows[i].endEdit.text.toString()
-                    }
-                }
-            }
-
-            fun rebuild() {
-                rowsHost.removeAllViews()
-                inputRows.clear()
-
-                ranges.forEachIndexed { idx, draft ->
-                    val rCard = LinearLayout(activity).apply {
-                        orientation = LinearLayout.VERTICAL
-                        background = activity.roundBg(subCardBg, 10)
-                        setPadding(activity.dp(8), activity.dp(8), activity.dp(8), activity.dp(8))
-                        layoutParams = LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT
-                        ).apply { bottomMargin = activity.dp(6) }
-                    }
-
-                    val topBar = LinearLayout(activity).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                        layoutParams = LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT
-                        ).apply { bottomMargin = activity.dp(4) }
-                    }
-                    topBar.addView(TextView(activity).apply {
-                        text = "$itemPrefix ${idx + 1}"
-                        textSize = activity.sp(11f)
-                        setTypeface(null, Typeface.BOLD)
-                        setTextColor(labelColor)
-                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                    })
-                    if (ranges.size > 1) {
-                        topBar.addView(TextView(activity).apply {
-                            text = "삭제"
-                            textSize = activity.sp(11f)
-                            setTypeface(null, Typeface.BOLD)
-                            setTextColor(Color.parseColor("#E56B6F"))
-                            setPadding(activity.dp(8), activity.dp(2), activity.dp(2), activity.dp(2))
-                            setOnClickListener {
-                                syncDrafts()
-                                ranges.removeAt(idx)
-                                rebuild()
-                            }
-                        })
-                    }
-                    rCard.addView(topBar)
-
-                    val modeIdx = findModeIndex(excludeRangeModeOptions, draft.mode)
-                    val modeSpinner = makeThemedSpinner(
-                        activity,
-                        isDark,
-                        excludeRangeModeOptions.map { it.koreanLabel },
-                        modeIdx
-                    ).apply {
-                        layoutParams = LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT
-                        ).apply { bottomMargin = activity.dp(6) }
-                    }
-                    rCard.addView(modeSpinner)
-
-                    val rangeRow = LinearLayout(activity).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                    }
-                    val exStartEdit = EditText(activity).apply {
-                        setText(draft.start)
-                        hint = "제외 시작 글자"
-                        textSize = activity.sp(13f)
-                        styleDialogEditText(activity, this, isDark)
-                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                            rightMargin = activity.dp(4)
-                        }
-                    }
-                    val exEndEdit = EditText(activity).apply {
-                        setText(draft.end)
-                        hint = "제외 끝 글자"
-                        textSize = activity.sp(13f)
-                        styleDialogEditText(activity, this, isDark)
-                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                            leftMargin = activity.dp(4)
-                        }
-                    }
-                    rangeRow.addView(exStartEdit)
-                    rangeRow.addView(exEndEdit)
-                    rCard.addView(rangeRow)
-
-                    rowsHost.addView(rCard)
-                    inputRows.add(RangeRowInputs(modeSpinner, exStartEdit, exEndEdit))
-                }
-            }
-
-            headerRow.addView(makePillButton(activity, isDark, "+ 제외 범위 추가", isActive = true) {
-                syncDrafts()
-                ranges.add(ExcludeRangeDraft("INC_B", "", ""))
-                rebuild()
-            })
-
-            parent.addView(headerRow)
-            parent.addView(rowsHost)
-            rebuild()
-
-            return { syncDrafts() }
-        }
-
         // 1. 기본·조건 카드
         val basicInfoCard = makeSectionCard()
         addSectionTitle(basicInfoCard, "기본 조건 및 분류")
-        val nameEdit = addTextEdit(basicInfoCard, "규칙 이름", existing?.name ?: "", "예: 국민카드 결제 알림")
+        val nameEdit = addTextEdit(basicInfoCard, "규칙 이름", existing?.name ?: "", "예: 쿠팡 영수증, 국민카드 결제")
 
-        val includeWordGroups = extractIncludeWordGroups(existing?.includeWords.orEmpty())
-        val includeEditRows = mutableListOf<EditText>()
-
-        val includeHeaderRow = LinearLayout(activity).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = activity.dp(8)
-                bottomMargin = activity.dp(4)
-            }
-        }
-        includeHeaderRow.addView(TextView(activity).apply {
-            text = "포함 단어 (칸 안 쉼표=모두 일치 · 추가 칸=하나라도 일치)"
-            textSize = activity.sp(11.5f)
-            setTextColor(secColor)
-            setTypeface(null, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                rightMargin = activity.dp(6)
-            }
-        })
-
-        val includeRowsHost = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-
-        fun syncIncludeWordGroups() {
-            for (i in includeWordGroups.indices) {
-                if (i < includeEditRows.size) {
-                    includeWordGroups[i] = includeEditRows[i].text.toString()
-                }
-            }
-        }
-
-        fun rebuildIncludeWordRows() {
-            includeRowsHost.removeAllViews()
-            includeEditRows.clear()
-
-            includeWordGroups.forEachIndexed { idx, groupText ->
-                val gCard = LinearLayout(activity).apply {
-                    orientation = LinearLayout.VERTICAL
-                    background = activity.roundBg(subCardBg, 10)
-                    setPadding(activity.dp(8), activity.dp(8), activity.dp(8), activity.dp(8))
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = activity.dp(6) }
-                }
-
-                val topBar = LinearLayout(activity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = activity.dp(4) }
-                }
-                topBar.addView(TextView(activity).apply {
-                    text = "포함 단어 ${idx + 1}"
-                    textSize = activity.sp(11f)
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(labelColor)
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                })
-                if (includeWordGroups.size > 1) {
-                    topBar.addView(TextView(activity).apply {
-                        text = "삭제"
-                        textSize = activity.sp(11f)
-                        setTypeface(null, Typeface.BOLD)
-                        setTextColor(Color.parseColor("#E56B6F"))
-                        setPadding(activity.dp(8), activity.dp(2), activity.dp(2), activity.dp(2))
-                        setOnClickListener {
-                            syncIncludeWordGroups()
-                            includeWordGroups.removeAt(idx)
-                            rebuildIncludeWordRows()
-                        }
-                    })
-                }
-                gCard.addView(topBar)
-
-                val gEdit = EditText(activity).apply {
-                    setText(groupText)
-                    hint = if (idx == 0) "예: KB국민카드, 승인" else "예: 현대카드, 결제"
-                    textSize = activity.sp(13.5f)
-                    styleDialogEditText(activity, this, isDark)
-                }
-                gCard.addView(gEdit)
-
-                includeRowsHost.addView(gCard)
-                includeEditRows.add(gEdit)
-            }
-        }
-
-        includeHeaderRow.addView(makePillButton(activity, isDark, "+ 포함 단어 추가", isActive = true) {
-            syncIncludeWordGroups()
-            includeWordGroups.add("")
-            rebuildIncludeWordRows()
-        })
-
-        basicInfoCard.addView(includeHeaderRow)
-        basicInfoCard.addView(includeRowsHost)
-        rebuildIncludeWordRows()
+        val includeController = buildKeywordGroupsEditor(
+            context = activity,
+            isDark = isDark,
+            parent = basicInfoCard,
+            title = "포함 단어 (칸마다 1단어 · 쉼표·띄어쓰기 그대로 인식)",
+            groupPrefix = "조건 그룹",
+            initialRaw = existing?.includeWords.orEmpty(),
+            wordHint = "예: 쿠팡 (같은 그룹 단어 추가 = 모두 포함)"
+        )
 
         basicInfoCard.addView(TextView(activity).apply {
-            text = "종류 및 카테고리"
+            text = "종류 및 세부 품목 기본 카테고리"
             textSize = activity.sp(11.5f)
             setTextColor(secColor)
             setTypeface(null, Typeface.BOLD)
@@ -727,8 +891,8 @@ object YangsikDialog {
         basicInfoCard.addView(actionSpinner)
 
         val normExistingCat = NotificationParser.normalizeCategory(existing?.category ?: "기타")
-        val catIdx = NotificationParser.CATEGORIES.indexOf(normExistingCat).coerceAtLeast(0)
-        val catSpinner = makeThemedSpinner(activity, isDark, NotificationParser.CATEGORIES, catIdx)
+        val catIdx = orderedCats.indexOf(normExistingCat).coerceAtLeast(0)
+        val catSpinner = makeThemedSpinner(activity, isDark, orderedCats, catIdx)
         basicInfoCard.addView(catSpinner)
 
         basicInfoCard.addView(TextView(activity).apply {
@@ -770,59 +934,47 @@ object YangsikDialog {
             refreshPendingToggleVisual()
         }
         basicInfoCard.addView(pendingToggleBtn)
-
-        basicInfoCard.addView(TextView(activity).apply {
-            text = "납부 예정을 켜면 실제 통장 잔액은 그대로 두고, 연결된 카드·통장·카테고리에서 납부 예정금으로 모아서 볼 수 있습니다."
-            textSize = activity.sp(10.5f)
-            setTextColor(secColor)
-            setPadding(activity.dp(2), activity.dp(4), activity.dp(2), 0)
-        })
         box.addView(basicInfoCard)
 
         // 2. 제외·범위 카드
-        val excludeRanges = extractRangesFromExcludeWords(existing?.excludeWords.orEmpty())
-        val initExWords = formatExcludeWordsWithoutRange(existing?.excludeWords.orEmpty())
-
         val excludeCard = makeSectionCard()
         addSectionTitle(excludeCard, "원본 전문 기준 제외 단어 및 범위")
-        val excludeEdit = addTextEdit(excludeCard, "원본 전문 기준 제외 단어 (쉼표 구분)", initExWords, "예: 할인금액, 배송비")
-        val syncExcludeRanges = buildMultiRangeSection(
+        val excludeController = buildExcludeRuleSetEditor(
+            context = activity,
+            isDark = isDark,
             parent = excludeCard,
-            sectionTitle = "원본 전문 기준 제외 범위",
-            itemPrefix = "제외 범위",
-            ranges = excludeRanges
+            wordsTitle = "원본 제외 단어 (일치한 글자만 공백 치환 · 쉼표/띄어쓰기 가능)",
+            rangesTitle = "원본 제외 범위 (시작~끝 모두 입력)",
+            sectionLabelForError = "제외·범위",
+            initialRaw = existing?.excludeWords.orEmpty(),
+            wordHint = "예: 할인금액, [WEB발신]"
         )
         box.addView(excludeCard)
 
         // 3. 분류·순서 카드
-        val itemExcludeRanges = extractRangesFromExcludeWords(existing?.itemExcludeWords.orEmpty())
-        val initItemExWords = formatExcludeWordsWithoutRange(existing?.itemExcludeWords.orEmpty())
-
         val orderCard = makeSectionCard()
         addSectionTitle(orderCard, "품목·가격 분류 전용 설정 및 인식 순서")
-        val itemExcludeEdit = addTextEdit(
-            orderCard,
-            "분류 전용 제외 단어 (품목·가격 분류 시에만 적용 · 원본 유지)",
-            initItemExWords,
-            "예: 쿠팡가, 고객문의처, 구매상점명"
-        )
-        val syncItemExcludeRanges = buildMultiRangeSection(
+        val itemExcludeController = buildExcludeRuleSetEditor(
+            context = activity,
+            isDark = isDark,
             parent = orderCard,
-            sectionTitle = "분류 전용 제외 범위",
-            itemPrefix = "분류 제외 범위",
-            ranges = itemExcludeRanges
+            wordsTitle = "분류 전용 제외 단어 (원본 유지 · 추출 시에만 제외)",
+            rangesTitle = "분류 전용 제외 범위 (시작~끝 모두 입력)",
+            sectionLabelForError = "분류·순서",
+            initialRaw = existing?.itemExcludeWords.orEmpty(),
+            wordHint = "예: 쿠팡가, 고객문의처"
         )
 
         var excludeItemsOn = existing?.excludeExtractedItems ?: true
         val blockEndEdit = addTextEdit(
             orderCard,
-            "세부 품목 끝 기준 글자 (비우면 본문 끝까지 탐색)",
+            "세부 품목 끝 기준 글자 (비우면 본문 끝까지 탐색 · 띄어쓰기 가능)",
             existing?.multiItemBlockEnd ?: "",
             "예: 결제 정보 (비워두면 전체 탐색)"
         )
 
         val excludeItemsBtnView = TextView(activity).apply {
-            text = if (excludeItemsOn) "✓ 뽑힌 품목 글자를 본문에서 지우기 (켜짐)" else "뽑힌 품목 글자를 본문에서 지우기 (꺼짐)"
+            text = if (excludeItemsOn) "✓ 뽑힌 품목 조각을 본문에서 정밀 삭제 (켜짐)" else "뽑힌 품목 조각을 본문에서 정밀 삭제 (꺼짐)"
             textSize = activity.sp(12f)
             setTypeface(null, Typeface.BOLD)
             setTextColor(if (excludeItemsOn) Color.WHITE else labelColor)
@@ -844,7 +996,7 @@ object YangsikDialog {
 
         excludeItemsBtnView.setOnClickListener {
             excludeItemsOn = !excludeItemsOn
-            excludeItemsBtnView.text = if (excludeItemsOn) "✓ 뽑힌 품목 글자를 본문에서 지우기 (켜짐)" else "뽑힌 품목 글자를 본문에서 지우기 (꺼짐)"
+            excludeItemsBtnView.text = if (excludeItemsOn) "✓ 뽑힌 품목 조각을 본문에서 정밀 삭제 (켜짐)" else "뽑힌 품목 조각을 본문에서 정밀 삭제 (꺼짐)"
             excludeItemsBtnView.setTextColor(if (excludeItemsOn) Color.WHITE else labelColor)
             excludeItemsBtnView.background = activity.roundBg(
                 if (excludeItemsOn) Color.parseColor("#B93844")
@@ -910,9 +1062,6 @@ object YangsikDialog {
         }
         box.addView(orderCard)
 
-        // ===== [YangsikDialog.kt 1/2 끝 · 바로 아래 새 줄에 2/2를 이어서 붙여넣으세요] =====
-        // ===== [YangsikDialog.kt 2/2 시작 · 마지막 조각] =====
-
         fun addExtractorBlock(
             fieldLabel: String,
             options: List<ModeOption>,
@@ -931,7 +1080,7 @@ object YangsikDialog {
             val spinner = makeThemedSpinner(activity, isDark, options.map { it.koreanLabel }, modeIdx)
             card.addView(spinner)
 
-            val valueEdit = addTextEdit(card, "고정값 또는 기준 문자", initialValue, valueHint)
+            val valueEdit = addTextEdit(card, "고정값 또는 기준 문자 (띄어쓰기 구분자 가능)", initialValue, valueHint)
 
             val rangeRow = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -946,6 +1095,7 @@ object YangsikDialog {
                 setText(initialStart)
                 hint = startHint
                 textSize = activity.sp(13f)
+                isSingleLine = true
                 styleDialogEditText(activity, this, isDark)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                     rightMargin = activity.dp(4)
@@ -956,6 +1106,7 @@ object YangsikDialog {
                 setText(initialEnd)
                 hint = endHint
                 textSize = activity.sp(13f)
+                isSingleLine = true
                 styleDialogEditText(activity, this, isDark)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                     leftMargin = activity.dp(4)
@@ -1023,7 +1174,7 @@ object YangsikDialog {
                 )
             }
             val initTextVal = if (initialCode.trim().uppercase(Locale.KOREA) == selectModeCode) "" else initialValue
-            val valueEdit = addTextEdit(textContainer, "고정값 또는 기준 문자", initTextVal, valueHint)
+            val valueEdit = addTextEdit(textContainer, "고정값 또는 기준 문자 (띄어쓰기 구분자 가능)", initTextVal, valueHint)
 
             val rangeRow = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -1037,6 +1188,7 @@ object YangsikDialog {
                 setText(initialStart)
                 hint = startHint
                 textSize = activity.sp(13f)
+                isSingleLine = true
                 styleDialogEditText(activity, this, isDark)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                     rightMargin = activity.dp(4)
@@ -1046,6 +1198,7 @@ object YangsikDialog {
                 setText(initialEnd)
                 hint = endHint
                 textSize = activity.sp(13f)
+                isSingleLine = true
                 styleDialogEditText(activity, this, isDark)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                     leftMargin = activity.dp(4)
@@ -1085,11 +1238,44 @@ object YangsikDialog {
             )
         }
 
+        // ===== [YangsikDialog.kt 2/3 끝 · 바로 아래 새 줄에 3/3을 이어서 붙여넣으세요] =====
+        // ===== [YangsikDialog.kt 3/3 시작 · 마지막 조각] =====
+
+        // 모든 '자동' 선택지 삭제 -> 명확한 동작 선택지만 제공
         val textOptions = listOf(
-            ModeOption("AUTO", "자동"),
+            ModeOption("NONE", "사용 안 함"),
             ModeOption("FIXED", "고정"),
             ModeOption("AFTER", "~뒤 (~다음)"),
+            ModeOption("AFTER_LAST", "~뒤 (마지막 일치)"),
             ModeOption("BEFORE", "~앞 (~이전)"),
+            ModeOption("BEFORE_LAST", "~앞 (마지막 일치)"),
+            ModeOption("BETWEEN", "~사이 (두 문자 사이)"),
+            ModeOption("BETWEEN_INCLUDE_START", "~사이 (첫 글자 포함)"),
+            ModeOption("BETWEEN_INCLUDE_END", "~사이 (끝 문자 포함)"),
+            ModeOption("BETWEEN_INCLUDE_BOTH", "~사이 (둘 다 포함)")
+        )
+
+        val itemQuantityOptions = listOf(
+            ModeOption("NONE", "사용 안 함 (1개 고정)"),
+            ModeOption("FIXED", "고정 수량"),
+            ModeOption("AFTER", "~뒤 (~다음)"),
+            ModeOption("AFTER_LAST", "~뒤 (마지막 일치)"),
+            ModeOption("BEFORE", "~앞 (~이전)"),
+            ModeOption("BEFORE_LAST", "~앞 (마지막 일치)"),
+            ModeOption("BETWEEN", "~사이 (두 문자 사이)"),
+            ModeOption("BETWEEN_INCLUDE_START", "~사이 (첫 글자 포함)"),
+            ModeOption("BETWEEN_INCLUDE_END", "~사이 (끝 문자 포함)"),
+            ModeOption("BETWEEN_INCLUDE_BOTH", "~사이 (둘 다 포함)")
+        )
+
+        val totalQuantityOptions = listOf(
+            ModeOption("NONE", "사용 안 함"),
+            ModeOption("ITEM_SUM", "세부품목 수량 합산"),
+            ModeOption("FIXED", "고정 수량"),
+            ModeOption("AFTER", "~뒤 (~다음)"),
+            ModeOption("AFTER_LAST", "~뒤 (마지막 일치)"),
+            ModeOption("BEFORE", "~앞 (~이전)"),
+            ModeOption("BEFORE_LAST", "~앞 (마지막 일치)"),
             ModeOption("BETWEEN", "~사이 (두 문자 사이)"),
             ModeOption("BETWEEN_INCLUDE_START", "~사이 (첫 글자 포함)"),
             ModeOption("BETWEEN_INCLUDE_END", "~사이 (끝 문자 포함)"),
@@ -1097,11 +1283,13 @@ object YangsikDialog {
         )
 
         val accountFieldOptions = listOf(
-            ModeOption("AUTO", "자동"),
+            ModeOption("NONE", "사용 안 함"),
             ModeOption("ACCOUNT_SELECT", "등록된 통장에서 선택"),
             ModeOption("FIXED", "고정 직접 입력"),
             ModeOption("AFTER", "~뒤 (~다음)"),
+            ModeOption("AFTER_LAST", "~뒤 (마지막 일치)"),
             ModeOption("BEFORE", "~앞 (~이전)"),
+            ModeOption("BEFORE_LAST", "~앞 (마지막 일치)"),
             ModeOption("BETWEEN", "~사이 (두 문자 사이)"),
             ModeOption("BETWEEN_INCLUDE_START", "~사이 (첫 글자 포함)"),
             ModeOption("BETWEEN_INCLUDE_END", "~사이 (끝 문자 포함)"),
@@ -1109,11 +1297,13 @@ object YangsikDialog {
         )
 
         val cardFieldOptions = listOf(
-            ModeOption("AUTO", "자동"),
+            ModeOption("NONE", "사용 안 함"),
             ModeOption("CARD_SELECT", "등록된 카드에서 선택"),
             ModeOption("FIXED", "고정 직접 입력"),
             ModeOption("AFTER", "~뒤 (~다음)"),
+            ModeOption("AFTER_LAST", "~뒤 (마지막 일치)"),
             ModeOption("BEFORE", "~앞 (~이전)"),
+            ModeOption("BEFORE_LAST", "~앞 (마지막 일치)"),
             ModeOption("BETWEEN", "~사이 (두 문자 사이)"),
             ModeOption("BETWEEN_INCLUDE_START", "~사이 (첫 글자 포함)"),
             ModeOption("BETWEEN_INCLUDE_END", "~사이 (끝 문자 포함)"),
@@ -1123,33 +1313,42 @@ object YangsikDialog {
         val amountOptions = listOf(
             ModeOption("FIRST", "첫 번째 금액"),
             ModeOption("LAST", "마지막 금액"),
+            ModeOption("ITEM_SUM", "세부품목 합산"),
             ModeOption("FIXED", "고정 금액"),
             ModeOption("AFTER", "~뒤 금액"),
+            ModeOption("AFTER_LAST", "~뒤 금액 (마지막 일치)"),
             ModeOption("BEFORE", "~앞 금액"),
-            ModeOption("BETWEEN", "~사이 금액"),
+            ModeOption("BEFORE_LAST", "~앞 금액 (마지막 일치)"),
+            ModeOption("BETWEEN", "~사이 금액 (구간 내 첫 금액)"),
+            ModeOption("BETWEEN_LAST", "~사이 금액 (구간 내 마지막 금액)"),
             ModeOption("BETWEEN_INCLUDE_START", "~사이 금액 (첫 글자 포함)"),
             ModeOption("BETWEEN_INCLUDE_END", "~사이 금액 (끝 문자 포함)"),
             ModeOption("BETWEEN_INCLUDE_BOTH", "~사이 금액 (둘 다 포함)")
         )
 
         val itemAmountOptions = listOf(
-            ModeOption("AUTO", "자동 (품목 옆 금액)"),
             ModeOption("FIRST", "첫 번째 금액"),
             ModeOption("LAST", "마지막 금액"),
+            ModeOption("NONE", "사용 안 함 (0원)"),
             ModeOption("FIXED", "고정 금액"),
             ModeOption("AFTER", "~뒤 금액"),
+            ModeOption("AFTER_LAST", "~뒤 금액 (마지막 일치)"),
             ModeOption("BEFORE", "~앞 금액"),
-            ModeOption("BETWEEN", "~사이 금액"),
+            ModeOption("BEFORE_LAST", "~앞 금액 (마지막 일치)"),
+            ModeOption("BETWEEN", "~사이 금액 (구간 내 첫 금액)"),
+            ModeOption("BETWEEN_LAST", "~사이 금액 (구간 내 마지막 금액)"),
             ModeOption("BETWEEN_INCLUDE_START", "~사이 금액 (첫 글자 포함)"),
             ModeOption("BETWEEN_INCLUDE_END", "~사이 금액 (끝 문자 포함)"),
             ModeOption("BETWEEN_INCLUDE_BOTH", "~사이 금액 (둘 다 포함)")
         )
 
         val timeOptions = listOf(
-            ModeOption("AUTO", "자동 (알림 발생·현재 시간)"),
+            ModeOption("RECEIPT_TIME", "알림 수신 시각 사용"),
             ModeOption("FIXED", "고정 시간"),
             ModeOption("AFTER", "~뒤 시간"),
+            ModeOption("AFTER_LAST", "~뒤 시간 (마지막 일치)"),
             ModeOption("BEFORE", "~앞 시간"),
+            ModeOption("BEFORE_LAST", "~앞 시간 (마지막 일치)"),
             ModeOption("BETWEEN", "~사이 시간"),
             ModeOption("BETWEEN_INCLUDE_START", "~사이 시간 (첫 글자 포함)"),
             ModeOption("BETWEEN_INCLUDE_END", "~사이 시간 (끝 문자 포함)"),
@@ -1159,7 +1358,7 @@ object YangsikDialog {
         val (itemCard, itemInputs) = addExtractorBlock(
             fieldLabel = "품목 추가 기준 (같은 기준으로 반복 추출)",
             options = textOptions,
-            initialCode = existing?.itemMode ?: "AUTO",
+            initialCode = existing?.itemMode ?: "NONE",
             initialValue = existing?.itemValue ?: "",
             initialStart = existing?.itemStart ?: "",
             initialEnd = existing?.itemEnd ?: "",
@@ -1168,17 +1367,21 @@ object YangsikDialog {
             endHint = "끝 문자 (예: 개)"
         )
 
-        val itemNameIgnoreEdit = addTextEdit(
-            itemCard,
-            "세부품목 이름에서 무시할 단어 (쉼표 구분 · 시작~끝 범위 가능)",
-            existing?.itemNameIgnoreWords ?: "",
-            "예: (냉동), 로켓배송, 쿠팡(주)"
+        val itemNameIgnoreController = buildExcludeRuleSetEditor(
+            context = activity,
+            isDark = isDark,
+            parent = itemCard,
+            wordsTitle = "세부품목 이름에서 무시할 단어 (쉼표·띄어쓰기 가능)",
+            rangesTitle = "세부품목 이름에서 무시할 범위 (시작~끝 모두 입력)",
+            sectionLabelForError = "품목·수량",
+            initialRaw = existing?.itemNameIgnoreWords.orEmpty(),
+            wordHint = "예: (냉동), 로켓배송"
         )
 
         val (itemQuantityCard, itemQuantityInputs) = addExtractorBlock(
             fieldLabel = "세부 품목 수량 기준",
-            options = textOptions,
-            initialCode = existing?.itemQuantityMode ?: "AUTO",
+            options = itemQuantityOptions,
+            initialCode = existing?.itemQuantityMode ?: "NONE",
             initialValue = existing?.itemQuantityValue ?: "",
             initialStart = existing?.itemQuantityStart ?: "",
             initialEnd = existing?.itemQuantityEnd ?: "",
@@ -1189,8 +1392,8 @@ object YangsikDialog {
 
         val (quantityCard, quantityInputs) = addExtractorBlock(
             fieldLabel = "총 수량 추출",
-            options = textOptions,
-            initialCode = existing?.quantityMode ?: "AUTO",
+            options = totalQuantityOptions,
+            initialCode = existing?.quantityMode ?: "NONE",
             initialValue = existing?.quantityValue ?: "",
             initialStart = existing?.quantityStart ?: "",
             initialEnd = existing?.quantityEnd ?: "",
@@ -1202,7 +1405,7 @@ object YangsikDialog {
         val (itemAmountCard, itemAmountInputs) = addExtractorBlock(
             fieldLabel = "세부 품목 가격 기준",
             options = itemAmountOptions,
-            initialCode = existing?.itemAmountMode ?: "AUTO",
+            initialCode = existing?.itemAmountMode ?: "FIRST",
             initialValue = existing?.itemAmountValue ?: "",
             initialStart = existing?.itemAmountStart ?: "",
             initialEnd = existing?.itemAmountEnd ?: "",
@@ -1226,11 +1429,11 @@ object YangsikDialog {
         val (timeCard, timeInputs) = addExtractorBlock(
             fieldLabel = "알림시간 설정 / 추출",
             options = timeOptions,
-            initialCode = existing?.timeMode ?: "AUTO",
+            initialCode = existing?.timeMode ?: "RECEIPT_TIME",
             initialValue = existing?.timeValue ?: "",
             initialStart = existing?.timeStart ?: "",
             initialEnd = existing?.timeEnd ?: "",
-            valueHint = "고정 시각(예: 14:30) 또는 ~뒤/~앞 기준 문자",
+            valueHint = "고정 시각(예: 2026-12-12 14:30) 또는 ~뒤/~앞 기준 문자",
             startHint = "시작 문자 (예: 결제일시)",
             endHint = "끝 문자"
         )
@@ -1238,7 +1441,7 @@ object YangsikDialog {
         val (titleCard, titleInputs) = addExtractorBlock(
             fieldLabel = "제목 추출",
             options = textOptions,
-            initialCode = existing?.titleMode ?: "AUTO",
+            initialCode = existing?.titleMode ?: "NONE",
             initialValue = existing?.titleValue ?: "",
             initialStart = existing?.titleStart ?: "",
             initialEnd = existing?.titleEnd ?: "",
@@ -1250,7 +1453,7 @@ object YangsikDialog {
         val (merchantCard, merchantInputs) = addExtractorBlock(
             fieldLabel = "결제처 추출",
             options = textOptions,
-            initialCode = existing?.merchantMode ?: "AUTO",
+            initialCode = existing?.merchantMode ?: "NONE",
             initialValue = existing?.merchantValue ?: "",
             initialStart = existing?.merchantStart ?: "",
             initialEnd = existing?.merchantEnd ?: "",
@@ -1272,7 +1475,7 @@ object YangsikDialog {
             listOf("등록된 카드 없음 (카드 탭에서 먼저 추가)")
         } else {
             cards.map { c ->
-                val typeTag = if (c.cardType == "debit") "체크" else "신용"
+                val typeTag = if (c.cardType == "debit" || c.cardType == "check") "체크" else "신용"
                 if (c.issuer.isNotBlank()) "${c.name} · ${c.issuer} ($typeTag)" else "${c.name} ($typeTag)"
             }
         }
@@ -1282,10 +1485,10 @@ object YangsikDialog {
             fieldLabel = "보낸 곳 (출금 통장)",
             options = accountFieldOptions,
             selectModeCode = "ACCOUNT_SELECT",
-            entityLabelTitle = "출금 통장 선택 (카드 선택 시 카드에 연결된 통장이 자동 채워짐)",
+            entityLabelTitle = "출금 통장 선택 (카드 선택 시 연결 통장 자동 채움 유지)",
             entityLabels = accountLabelsForSpinner,
             entityIds = accountIdsForSpinner,
-            initialCode = existing?.fromAccountMode ?: "AUTO",
+            initialCode = existing?.fromAccountMode ?: "NONE",
             initialValue = existing?.fromAccountValue ?: "",
             initialStart = existing?.fromAccountStart ?: "",
             initialEnd = existing?.fromAccountEnd ?: "",
@@ -1301,7 +1504,7 @@ object YangsikDialog {
             entityLabelTitle = "결제 카드 선택 (카드 탭에 등록한 카드)",
             entityLabels = cardLabelsForSpinner,
             entityIds = cardIdsForSpinner,
-            initialCode = existing?.paymentMethodMode ?: "AUTO",
+            initialCode = existing?.paymentMethodMode ?: "NONE",
             initialValue = existing?.paymentMethodValue ?: "",
             initialStart = existing?.paymentMethodStart ?: "",
             initialEnd = existing?.paymentMethodEnd ?: "",
@@ -1317,7 +1520,7 @@ object YangsikDialog {
             entityLabelTitle = "입금 통장 선택",
             entityLabels = accountLabelsForSpinner,
             entityIds = accountIdsForSpinner,
-            initialCode = existing?.toAccountMode ?: "AUTO",
+            initialCode = existing?.toAccountMode ?: "NONE",
             initialValue = existing?.toAccountValue ?: "",
             initialStart = existing?.toAccountStart ?: "",
             initialEnd = existing?.toAccountEnd ?: "",
@@ -1327,7 +1530,7 @@ object YangsikDialog {
         )
 
         val previewCard = makeSectionCard()
-        addSectionTitle(previewCard, "예시 본문 테스트 (단계별 미리보기)")
+        addSectionTitle(previewCard, "예시 본문 테스트 (단계별 미리보기 · 추출 출처 표시)")
 
         val sampleEdit = addTextEdit(
             previewCard,
@@ -1372,11 +1575,11 @@ object YangsikDialog {
             Color.parseColor("#F59E0B")
         )
         val (rawResultBox, rawOutputView) = makePreviewBox(
-            "3. 품목·가격·수량 추출 후 남은 본문",
+            "3. 품목·가격·수량 조각 삭제 후 남은 본문",
             Color.parseColor("#6495ED")
         )
         val (parsedResultBox, parsedOutputView) = makePreviewBox(
-            "4. 결과 (추출된 결제 정보 및 개별 세부 품목)",
+            "4. 결과 (추출된 값 · 추출 출처 · 개별 세부 품목)",
             Color.parseColor("#34D399")
         )
 
@@ -1388,80 +1591,75 @@ object YangsikDialog {
                 .joinToString(",")
         }
 
+        fun validateAllRanges(): String? {
+            excludeController.validateIncompleteRange()?.let { return it }
+            itemExcludeController.validateIncompleteRange()?.let { return it }
+            itemNameIgnoreController.validateIncompleteRange()?.let { return it }
+            return null
+        }
+
         fun buildDraftTemplate(): ParserTemplate {
-            syncIncludeWordGroups()
-            syncExcludeRanges()
-            syncItemExcludeRanges()
             val actionCode = actionKeys.getOrElse(actionSpinner.selectedItemPosition) { "exp" }
             val selectedCat = NotificationParser.normalizeCategory(catSpinner.selectedItem.toString())
             val mappedOrder = collectSelectedOrderCodes()
-            val combinedIncWords = mergeIncludeWordGroups(includeWordGroups)
-            val combinedExWords = mergeExcludeWordsWithRanges(
-                baseWords = excludeEdit.text.toString().trim(),
-                ranges = excludeRanges
-            )
-            val combinedItemExWords = mergeExcludeWordsWithRanges(
-                baseWords = itemExcludeEdit.text.toString().trim(),
-                ranges = itemExcludeRanges
-            )
             return ParserTemplate(
                 id = existing?.id ?: "",
                 name = nameEdit.text.toString().trim().ifEmpty { "미리보기 규칙" },
-                includeWords = combinedIncWords,
-                excludeWords = combinedExWords,
-                itemExcludeWords = combinedItemExWords,
-                itemNameIgnoreWords = itemNameIgnoreEdit.text.toString().trim(),
+                includeWords = includeController.encode(),
+                excludeWords = excludeController.encode(),
+                itemExcludeWords = itemExcludeController.encode(),
+                itemNameIgnoreWords = itemNameIgnoreController.encode(),
                 actionType = actionCode,
                 category = selectedCat,
                 isPendingPayment = isPendingOn,
                 multiItemEnabled = true,
-                multiItemBlockEnd = blockEndEdit.text.toString().trim(),
+                multiItemBlockEnd = blockEndEdit.text.toString(),
                 excludeExtractedItems = excludeItemsOn,
                 extractionOrder = mappedOrder,
                 titleMode = getSelectedModeCode(titleInputs),
                 titleValue = getResolvedFieldValue(titleInputs),
-                titleStart = titleInputs.startEdit.text.toString().trim(),
-                titleEnd = titleInputs.endEdit.text.toString().trim(),
+                titleStart = titleInputs.startEdit.text.toString(),
+                titleEnd = titleInputs.endEdit.text.toString(),
                 merchantMode = getSelectedModeCode(merchantInputs),
                 merchantValue = getResolvedFieldValue(merchantInputs),
-                merchantStart = merchantInputs.startEdit.text.toString().trim(),
-                merchantEnd = merchantInputs.endEdit.text.toString().trim(),
+                merchantStart = merchantInputs.startEdit.text.toString(),
+                merchantEnd = merchantInputs.endEdit.text.toString(),
                 fromAccountMode = getSelectedModeCode(fromAccInputs),
                 fromAccountValue = getResolvedFieldValue(fromAccInputs),
-                fromAccountStart = fromAccInputs.startEdit.text.toString().trim(),
-                fromAccountEnd = fromAccInputs.endEdit.text.toString().trim(),
+                fromAccountStart = fromAccInputs.startEdit.text.toString(),
+                fromAccountEnd = fromAccInputs.endEdit.text.toString(),
                 paymentMethodMode = getSelectedModeCode(paymentMethodInputs),
                 paymentMethodValue = getResolvedFieldValue(paymentMethodInputs),
-                paymentMethodStart = paymentMethodInputs.startEdit.text.toString().trim(),
-                paymentMethodEnd = paymentMethodInputs.endEdit.text.toString().trim(),
+                paymentMethodStart = paymentMethodInputs.startEdit.text.toString(),
+                paymentMethodEnd = paymentMethodInputs.endEdit.text.toString(),
                 toAccountMode = getSelectedModeCode(toAccInputs),
                 toAccountValue = getResolvedFieldValue(toAccInputs),
-                toAccountStart = toAccInputs.startEdit.text.toString().trim(),
-                toAccountEnd = toAccInputs.endEdit.text.toString().trim(),
+                toAccountStart = toAccInputs.startEdit.text.toString(),
+                toAccountEnd = toAccInputs.endEdit.text.toString(),
                 itemMode = getSelectedModeCode(itemInputs),
                 itemValue = getResolvedFieldValue(itemInputs),
-                itemStart = itemInputs.startEdit.text.toString().trim(),
-                itemEnd = itemInputs.endEdit.text.toString().trim(),
+                itemStart = itemInputs.startEdit.text.toString(),
+                itemEnd = itemInputs.endEdit.text.toString(),
                 itemQuantityMode = getSelectedModeCode(itemQuantityInputs),
                 itemQuantityValue = getResolvedFieldValue(itemQuantityInputs),
-                itemQuantityStart = itemQuantityInputs.startEdit.text.toString().trim(),
-                itemQuantityEnd = itemQuantityInputs.endEdit.text.toString().trim(),
+                itemQuantityStart = itemQuantityInputs.startEdit.text.toString(),
+                itemQuantityEnd = itemQuantityInputs.endEdit.text.toString(),
                 itemAmountMode = getSelectedModeCode(itemAmountInputs),
                 itemAmountValue = getResolvedFieldValue(itemAmountInputs),
-                itemAmountStart = itemAmountInputs.startEdit.text.toString().trim(),
-                itemAmountEnd = itemAmountInputs.endEdit.text.toString().trim(),
+                itemAmountStart = itemAmountInputs.startEdit.text.toString(),
+                itemAmountEnd = itemAmountInputs.endEdit.text.toString(),
                 amountMode = getSelectedModeCode(amountInputs),
                 amountValue = getResolvedFieldValue(amountInputs),
-                amountStart = amountInputs.startEdit.text.toString().trim(),
-                amountEnd = amountInputs.endEdit.text.toString().trim(),
+                amountStart = amountInputs.startEdit.text.toString(),
+                amountEnd = amountInputs.endEdit.text.toString(),
                 quantityMode = getSelectedModeCode(quantityInputs),
                 quantityValue = getResolvedFieldValue(quantityInputs),
-                quantityStart = quantityInputs.startEdit.text.toString().trim(),
-                quantityEnd = quantityInputs.endEdit.text.toString().trim(),
+                quantityStart = quantityInputs.startEdit.text.toString(),
+                quantityEnd = quantityInputs.endEdit.text.toString(),
                 timeMode = getSelectedModeCode(timeInputs),
                 timeValue = getResolvedFieldValue(timeInputs),
-                timeStart = timeInputs.startEdit.text.toString().trim(),
-                timeEnd = timeInputs.endEdit.text.toString().trim()
+                timeStart = timeInputs.startEdit.text.toString(),
+                timeEnd = timeInputs.endEdit.text.toString()
             )
         }
 
@@ -1470,10 +1668,16 @@ object YangsikDialog {
         runPreviewBtn = makePillButton(activity, isDark, "결과 미리보기 갱신", isActive = true) {
             runPreviewBtn.clearFocus()
             sampleEdit.clearFocus()
+            val rangeErr = validateAllRanges()
+            if (rangeErr != null) {
+                Toast.makeText(activity, rangeErr, Toast.LENGTH_LONG).show()
+                return@makePillButton
+            }
             val sample = sampleEdit.text.toString()
             val draft = buildDraftTemplate()
             val preview = NotificationParser.previewTemplate(activity, draft, sample)
             val p = preview.parsed
+            val src = preview.extractionSources
 
             cleanedOutputView.text = if (preview.cleanedText.isBlank()) {
                 "(남은 본문 없음)"
@@ -1493,32 +1697,33 @@ object YangsikDialog {
                 preview.remainingTextAfterItems
             }
 
-            val timeDesc = if (p.parsedDateLabel.isNotBlank()) {
-                "${p.parsedDateLabel} (규칙 지정/추출)"
-            } else {
-                "자동 (알림 발생·현재 시간)"
+            fun withSrc(key: String, displayVal: String): String {
+                val s = src[key].orEmpty()
+                return if (s.isNotEmpty()) "$displayVal  [$s]" else displayVal
             }
 
-            val statusDesc = if (p.isPending) {
-                "⏳ 납부 예정 (통장 잔액 미차감 · 카드/통장/카테고리 예정금 집계)"
-            } else {
-                "확정"
-            }
-
+            val timeDesc = if (p.parsedDateLabel.isNotBlank()) p.parsedDateLabel else "(알림 수신 시각)"
+            val statusDesc = if (p.isPending) "⏳ 납부 예정 (통장 잔액 미차감)" else "확정"
             val separateItemsText = formatSeparateSubItemsPreview(p.itemsJson, nf)
 
             parsedOutputView.text = buildString {
-                append("저장 여부: ${if (p.shouldSave) "기록됨" else "저장 안 됨 / 확인 필요"}\n")
-                append("결제 상태: $statusDesc\n")
-                append("종류/카테고리: ${p.type} / ${p.category}\n")
-                append("제목: ${p.title.ifEmpty { "-" }}\n")
-                append("결제처: ${p.merchant.ifEmpty { "-" }}\n")
-                append("보낸 곳(출금 통장): ${p.fromAccount.ifEmpty { "-" }}\n")
-                append("결제수단(카드): ${p.paymentMethod.ifEmpty { "-" }}\n")
-                append("받는 곳(입금 계좌): ${p.toAccount.ifEmpty { "-" }}\n")
-                append("알림시간: $timeDesc\n")
-                append("총 금액: ${nf.format(p.amount)}원 · 총 수량: ${p.totalQuantity.ifEmpty { "-" }}\n\n")
-                append("세부 품목 (품목별 분리):\n$separateItemsText")
+                if (preview.warnings.isNotEmpty()) {
+                    for (w in preview.warnings) {
+                        append("⚠ $w\n")
+                    }
+                    append("\n")
+                }
+                append("저장 여부: ${if (p.shouldSave) "기록됨" else "저장 안 됨 (총 금액 없음 또는 0원)"}\n")
+                append("결제 상태: $statusDesc · 종류: ${p.type} · 품목 기본 카테고리: ${p.category}\n")
+                append("총 금액: ${withSrc("AMOUNT", "${nf.format(p.amount)}원")}\n")
+                append("총 수량: ${withSrc("QUANTITY", p.totalQuantity.ifEmpty { "(빈칸)" })}\n")
+                append("알림시간: ${withSrc("TIME", timeDesc)}\n")
+                append("제목: ${withSrc("TITLE", p.title.ifEmpty { "(빈칸)" })}\n")
+                append("결제처: ${withSrc("MERCHANT", p.merchant.ifEmpty { "(빈칸)" })}\n")
+                append("보낸 곳(통장): ${withSrc("FROM_ACCOUNT", p.fromAccount.ifEmpty { "(빈칸)" })}\n")
+                append("결제수단(카드): ${withSrc("PAYMENT_METHOD", p.paymentMethod.ifEmpty { "(빈칸)" })}\n")
+                append("받는 곳(통장): ${withSrc("TO_ACCOUNT", p.toAccount.ifEmpty { "(빈칸)" })}\n\n")
+                append("세부 품목 (${src["ITEMS"].orEmpty()}):\n$separateItemsText")
             }
         }.apply {
             isFocusableInTouchMode = false
@@ -1641,32 +1846,48 @@ object YangsikDialog {
         bodyHost.addView(scroll)
         outerRoot.addView(bodyHost)
 
-        dialogRef = AlertDialog.Builder(activity, getDialogTheme(isDark))
+        val dlg = AlertDialog.Builder(activity, getDialogTheme(isDark))
             .setTitle(if (existing == null) "양식 규칙 추가" else "양식 규칙 수정")
             .setView(outerRoot)
-            .setPositiveButton("저장") { _, _ ->
-                syncIncludeWordGroups()
+            .setPositiveButton("저장", null)
+            .setNegativeButton("취소", null)
+            .create()
+        dialogRef = dlg
+
+        // 저장 버튼 검증 실패 시 경고만 띄우고 편집 화면·작업 내용 그대로 유지
+        dlg.setOnShowListener {
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val tplName = nameEdit.text.toString().trim()
-                val incWords = mergeIncludeWordGroups(includeWordGroups)
-                if (tplName.isEmpty() || incWords.isEmpty()) {
-                    Toast.makeText(activity, "규칙 이름과 포함 단어를 입력해 주세요.", Toast.LENGTH_SHORT).show()
-                    return@setPositiveButton
+                if (tplName.isEmpty() || !includeController.hasAny()) {
+                    Toast.makeText(activity, "규칙 이름과 포함 단어를 하나 이상 입력해 주세요.", Toast.LENGTH_LONG).show()
+                    applySelectedSectionTab(0)
+                    return@setOnClickListener
+                }
+                val rangeErr = validateAllRanges()
+                if (rangeErr != null) {
+                    Toast.makeText(activity, rangeErr, Toast.LENGTH_LONG).show()
+                    when {
+                        rangeErr.startsWith("[제외·범위]") -> applySelectedSectionTab(1)
+                        rangeErr.startsWith("[분류·순서]") -> applySelectedSectionTab(2)
+                        rangeErr.startsWith("[품목·수량]") -> applySelectedSectionTab(3)
+                    }
+                    return@setOnClickListener
                 }
 
-                val built = buildDraftTemplate().copy(name = tplName, includeWords = incWords)
+                val built = buildDraftTemplate().copy(name = tplName)
                 if (existing == null) {
                     LedgerStorage.addParserTemplate(activity, built)
                 } else {
                     LedgerStorage.updateParserTemplate(activity, built)
                 }
+                dlg.dismiss()
                 onSaved()
                 Toast.makeText(activity, "\"$tplName\" 규칙이 저장되었습니다.", Toast.LENGTH_SHORT).show()
             }
-            .setNegativeButton("취소", null)
-            .create()
+        }
 
-        dialogRef.show()
-        dialogRef.window?.setLayout(
+        dlg.show()
+        dlg.window?.setLayout(
             (metrics.widthPixels * 0.96f).toInt(),
             ViewGroup.LayoutParams.WRAP_CONTENT
         )
